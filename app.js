@@ -605,81 +605,137 @@ const toggleSv = el => { const id = el.dataset.sv; if (!id) return; S.services.h
 $('serviceChips').addEventListener('click', e => { const c = e.target.closest('[data-sv]'); if (c) toggleSv(c); });
 $('serviceChips').addEventListener('keydown', e => { if (e.key==='Enter' || e.key===' '){ const c = e.target.closest('[data-sv]'); if (c){ e.preventDefault(); toggleSv(c); } } });
 
-/* ───────────────────────── speech recognition ───────────────────────── */
+/* ───────────────────────── speech recognition ─────────────────────────
+   Two sources (Chrome/Edge 135+):  your headset mic → "Agent"   ·   shared call audio → "Customer".
+   Each source has its own recogniser fed an explicit MediaStreamTrack, so labels are exact — no guessing.
+   Without track support it falls back to one default mic + heuristic labels.                          */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, wantListening = false, mic = null, failCount = 0;
+const chromeVer = (() => { const m = navigator.userAgent.match(/(?:Chrome|Edg)\/(\d+)/); return m ? +m[1] : 0; })();
+const TRACK_OK = !!SR && chromeVer >= 135;
+let wantListening = false, micStream = null, agentCh = null, custCh = null;
 
 function setStatus(txt, cls=''){ $('statusText').textContent = txt; $('status').className = 'status ' + cls; }
 function banner(msg){ const b = $('banner'); b.hidden = !msg; b.textContent = msg || ''; }
+const liveStatus = () => setStatus(custCh && custCh.stream ? 'Listening · 2 sources' : 'Listening', 'live');
 
-function buildRec(){
+function makeChannel(who, track, stream){ return { who, track, stream, rec:null, fail:0 }; }
+function forcedWho(ch){ return S.dual ? ch.who : undefined; }   // dual → exact label, else heuristic
+
+function buildRec(ch){
   const r = new SR();
   r.continuous = true; r.interimResults = true; r.maxAlternatives = 1; r.lang = $('lang').value;
   r.onresult = ev => {
     let interim = '';
     for (let i = ev.resultIndex; i < ev.results.length; i++){
       const res = ev.results[i], t = res[0].transcript;
-      if (res.isFinal) onFinal(t); else interim += t;
+      if (res.isFinal) onFinal(t, forcedWho(ch)); else interim += t;
     }
-    if (interim) onInterim(interim);
+    if (interim) onInterim(interim, forcedWho(ch));
   };
   r.onerror = ev => {
     if (ev.error === 'no-speech' || ev.error === 'aborted') return;
     if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed'){ wantListening = false; banner('Microphone permission was blocked. Allow mic access in the browser address bar and try again.'); }
     else if (ev.error === 'network') banner('Speech service unreachable (network). Check your connection.');
-    else banner('Speech error: ' + ev.error);
+    else banner(`Speech error (${ch.who}): ` + ev.error);
   };
   r.onstart = () => { r._t0 = Date.now(); };
   r.onend = () => {
-    if (!wantListening){ uiIdle(); return; }
+    if (!wantListening || ch.dead){ if (!wantListening && !(agentCh && agentCh.rec) ) uiIdle(); return; }
+    if (ch.track && ch.track.readyState === 'ended'){ ch.dead = true; if (ch === custCh) disconnectCustomer(true); return; }
     const lived = Date.now() - (r._t0 || 0);
-    failCount = lived < 1500 ? Math.min(failCount + 1, 5) : 0;
-    const delay = failCount ? Math.min(300 * 2 ** failCount, 5000) : 60;
-    if (failCount >= 2) setStatus('Reconnecting…', 'live');
-    setTimeout(() => { if (!wantListening) return; setStatus('Listening', 'live'); buildAndStart(); }, delay);
+    ch.fail = lived < 1500 ? Math.min(ch.fail + 1, 5) : 0;
+    const delay = ch.fail ? Math.min(300 * 2 ** ch.fail, 5000) : 60;
+    if (ch.fail >= 2) setStatus('Reconnecting…', 'live');
+    setTimeout(() => { if (wantListening && !ch.dead){ liveStatus(); startChannel(ch); } }, delay);
   };
   return r;
 }
-function buildAndStart(){ rec = buildRec(); try { rec.start(); } catch(e){ banner('Could not start recognition: ' + e.message); } }
+function startChannel(ch){
+  ch.rec = buildRec(ch);
+  try { ch.track && TRACK_OK ? ch.rec.start(ch.track) : ch.rec.start(); }
+  catch(e){ banner('Could not start recognition: ' + e.message); }
+}
 
 function uiIdle(){ setStatus('Idle'); $('micLabel').textContent = 'Start captions'; $('micBtn').classList.remove('on'); }
 async function startMic(){
-  if (!SR){ banner('This browser has no Web Speech API. Use Chrome or Edge (Windows/Mac/Android), or try the Demo call / type a line below.'); return; }
+  if (!SR){ banner('This browser has no Web Speech API. Use Chrome or Edge (Windows/Mac/Android), or type a line below.'); return; }
   banner('');
-  wantListening = true; buildAndStart();
-  setStatus('Listening', 'live'); $('micLabel').textContent = 'Stop captions'; $('micBtn').classList.add('on');
-  startMeter();
+  try { micStream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } }); }
+  catch(_){ banner('Microphone permission was blocked. Allow mic access in the browser address bar and try again.'); return; }
+  wantListening = true;
+  agentCh = makeChannel('agent', TRACK_OK ? micStream.getAudioTracks()[0] : null, micStream);
+  startChannel(agentCh);
+  if (custCh && custCh.stream && !custCh.dead){ custCh.fail = 0; startChannel(custCh); }
+  liveStatus(); $('micLabel').textContent = 'Stop captions'; $('micBtn').classList.add('on');
+  stopLevel.agent = startLevel(micStream, $('meter'));
+  if (!S.callStart) S.callStart = Date.now();
 }
 function stopMic(){
-  wantListening = false; try { rec && rec.stop(); } catch(_){}
-  stopMeter(); uiIdle(); setCaption('', '');
+  wantListening = false;
+  [agentCh, custCh].forEach(ch => { try { ch && ch.rec && ch.rec.stop(); } catch(_){} });
+  if (stopLevel.agent){ stopLevel.agent(); stopLevel.agent = null; }
+  if (micStream){ micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  agentCh = null; uiIdle(); setCaption('', '');
 }
 $('micBtn').onclick = () => wantListening ? stopMic() : startMic();
-$('lang').onchange = () => { if (wantListening){ try { rec.stop(); } catch(_){} } };
+$('lang').onchange = () => { if (wantListening) [agentCh, custCh].forEach(ch => { try { ch && ch.rec && ch.rec.stop(); } catch(_){} }); };
 
-/* mic level meter (visual only) */
-const mc = $('meter'), mx = mc.getContext('2d');
-function drawMeter(level){
-  mx.clearRect(0,0,mc.width,mc.height);
+/* customer side = the call audio (browser tab or system audio) shared into this page */
+async function connectCustomer(){
+  if (!TRACK_OK){ banner('Separating the customer needs Chrome or Edge 135+ (this browser can’t feed a second audio source to speech recognition).'); return; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getDisplayMedia({ video:true, audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false }, systemAudio:'include' }); }
+  catch(_){ return; }  // user cancelled the share dialog
+  const at = stream.getAudioTracks()[0];
+  if (!at){ stream.getTracks().forEach(t => t.stop()); banner('No audio was shared. In the share dialog pick the call tab (or “Entire screen”) and tick “Share tab audio / system audio”.'); return; }
+  banner('');
+  stream.getVideoTracks().forEach(t => t.stop());
+  at.onended = () => disconnectCustomer(true);
+  custCh = makeChannel('customer', at, stream); S.dual = true;
+  stopLevel.cust = startLevel(stream, $('meter2'));
+  if (wantListening) startChannel(custCh);
+  if (wantListening) liveStatus();
+  sourceUi(); toast('Call audio connected — your mic = Agent, call audio = Customer');
+}
+function disconnectCustomer(lost){
+  if (!custCh) return;
+  custCh.dead = true; try { custCh.rec && custCh.rec.stop(); } catch(_){}
+  custCh.stream.getTracks().forEach(t => t.stop());
+  if (stopLevel.cust){ stopLevel.cust(); stopLevel.cust = null; }
+  custCh = null; S.dual = false; sourceUi();
+  if (wantListening) liveStatus();
+  if (lost === true) toast('Call audio sharing stopped — back to single-mic mode');
+}
+function sourceUi(){
+  document.body.classList.toggle('dual', S.dual);
+  $('custBtn').textContent = S.dual ? '🎧 Call audio connected · disconnect' : '🎧 Connect call audio';
+  $('custBtn').classList.toggle('on', S.dual);
+  $('srcNote').textContent = S.dual ? 'Mic = Agent · Call audio = Customer (exact)' : (TRACK_OK ? 'One mic: labels are guessed. Connect call audio for exact labels.' : 'One mic: labels are guessed (needs Chrome/Edge 135+ for exact labels).');
+}
+$('custBtn').onclick = () => S.dual ? disconnectCustomer() : connectCustomer();
+
+/* level meters (visual only — analysers are never connected to the speakers, so nothing is ever played back) */
+const stopLevel = {};
+function drawBars(canvas, level){
+  const x = canvas.getContext('2d'); x.clearRect(0,0,canvas.width,canvas.height);
   const bars = 12, w = 4, gap = 3.2;
   for (let i=0;i<bars;i++){
     const on = level*bars*1.4 > i, h = 6 + (i%4)*4 + (on ? 4 : 0);
-    mx.fillStyle = on ? (i>9?'#fb7185':i>6?'#fbbf24':'#34d399') : 'rgba(255,255,255,.12)';
-    mx.fillRect(6 + i*(w+gap), (mc.height-h)/2, w, h);
+    x.fillStyle = on ? (i>9?'#fb7185':i>6?'#fbbf24':'#34d399') : 'rgba(255,255,255,.12)';
+    x.fillRect(6 + i*(w+gap), (canvas.height-h)/2, w, h);
   }
 }
-drawMeter(0);
-async function startMeter(){
+drawBars($('meter'), 0); drawBars($('meter2'), 0);
+function startLevel(stream, canvas){
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } });
     const ac = new (window.AudioContext || window.webkitAudioContext)();
-    const an = ac.createAnalyser(); an.fftSize = 512; ac.createMediaStreamSource(stream).connect(an); // analyser only — never connected to the speakers, so your voice is never played back
+    const an = ac.createAnalyser(); an.fftSize = 512; ac.createMediaStreamSource(new MediaStream(stream.getAudioTracks())).connect(an);
     const buf = new Uint8Array(an.fftSize); let raf = 0;
-    const tick = () => { an.getByteTimeDomainData(buf); let s=0; for (const v of buf) s += (v-128)*(v-128); drawMeter(Math.min(1, Math.sqrt(s/buf.length)/40)); raf = requestAnimationFrame(tick); };
-    tick(); mic = { stream, ac, stop(){ cancelAnimationFrame(raf); stream.getTracks().forEach(t=>t.stop()); ac.close(); } };
-  } catch(_){ /* meter is optional */ }
+    const tick = () => { an.getByteTimeDomainData(buf); let s=0; for (const v of buf) s += (v-128)*(v-128); drawBars(canvas, Math.min(1, Math.sqrt(s/buf.length)/40)); raf = requestAnimationFrame(tick); };
+    tick();
+    return () => { cancelAnimationFrame(raf); ac.close(); drawBars(canvas, 0); };
+  } catch(_){ return () => {}; }
 }
-function stopMeter(){ if (mic){ mic.stop(); mic = null; } drawMeter(0); }
 
 /* ───────────────────────── manual line + demo ───────────────────────── */
 $('manualForm').addEventListener('submit', e => { e.preventDefault(); const i = $('manualInput'); if (i.value.trim()) onFinal(i.value); i.value=''; });
@@ -864,7 +920,7 @@ $('dirGrid').addEventListener('click', e => {
 /* test hook */
 window.LiveCaptions = { onInterim, onFinal, state:S, secure, wipe };
 
-restore(); restoring = false;
+restore(); restoring = false; sourceUi();
 renderInfo(); renderCard(); renderFeed();
 if (!SR) banner('Live speech needs Chrome or Edge. You can still try the Demo call or type lines in the box below the transcript.');
 })();

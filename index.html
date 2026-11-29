@@ -70,6 +70,11 @@
       </div>
       <label class="ignore"><input type="checkbox" id="ignoreAgent" checked> Ignore my voice for capture</label>
     </div>
+    <div class="sourcebar">
+      <button class="btn" id="custBtn" type="button">🎧 Connect call audio</button>
+      <canvas id="meter2" width="84" height="28" title="Call audio level"></canvas>
+      <span class="hint" id="srcNote"></span>
+    </div>
     <div class="capbar" id="capbar" aria-hidden="true">
       <span class="capwho" id="capWho"></span><span id="capFinal"></span><span id="capInterim"></span><span class="caret"></span>
     </div>
