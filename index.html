@@ -34,7 +34,6 @@
       <option value="es-US">Español (US)</option>
       <option value="es-ES">Español (ES)</option>
     </select>
-    <button class="btn ghost" id="demoBtn" type="button">▶ Demo call</button>
     <button class="btn primary" id="micBtn" type="button">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
       <span id="micLabel">Start captions</span>
@@ -57,7 +56,7 @@
     <div class="feed" id="feed" aria-live="polite">
       <div class="empty" id="empty">
         <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-width="2"/><path d="M32 40a6 6 0 0 0 6-6V22a6 6 0 0 0-12 0v12a6 6 0 0 0 6 6Zm10-6a10 10 0 0 1-20 0m10 10v6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
-        <p>Press <b>Start captions</b> and speak, or run the <b>Demo call</b>.</p>
+        <p>Press <b>Start captions</b> and talk — name, provider, services and card details fill in on their own.</p>
       </div>
     </div>
     <div class="capbar" id="capbar" aria-hidden="true">
@@ -131,6 +130,22 @@
   </aside>
 </main>
 
+<section class="panel directory" aria-label="US provider directory">
+  <div class="panel-head">
+    <h2>US provider market <span class="count" id="dirCount"></span></h2>
+    <input id="dirSearch" type="search" placeholder="Search providers…" autocomplete="off">
+  </div>
+  <div class="tabs" id="dirTabs" role="tablist"></div>
+  <div class="dir-grid" id="dirGrid"></div>
+  <p class="note">Every provider here is recognised automatically in the live transcript (including rebrands such as Windstream → Kinetic, CenturyLink → Lumen, Google Fiber → GFiber). Click a card to add or remove it from the call manually.</p>
+</section>
+
+<footer class="foot">
+  <span>Speech runs in your browser · nothing is stored or uploaded.</span>
+  <button class="linkbtn" id="demoBtn" type="button">Run sample call (test)</button>
+</footer>
+
+<script src="providers.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

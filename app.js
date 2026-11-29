@@ -5,17 +5,17 @@
 const $ = id => document.getElementById(id);
 
 /* ───────────────────────── dictionaries ───────────────────────── */
-const COMPANIES = [
-  { id:'xfinity',  name:'Xfinity',  color:'#a78bfa', re:/\b(x\s?finity|comcast)\b/gi },
-  { id:'directv',  name:'DIRECTV',  color:'#22d3ee', re:/\b(direct\s?t\.?\s?v\.?|directv|directtv)\b/gi },
-  { id:'spectrum', name:'Spectrum', color:'#3b82f6', re:/\b(spectrum|charter)\b/gi },
-  { id:'att',      name:'AT&T',     color:'#38bdf8', re:/\b(at\s?(?:&|and)\s?t|a\.?t\.?&\.?t)\b/gi },
-  { id:'verizon',  name:'Verizon',  color:'#f43f5e', re:/\b(verizon|fios)\b/gi },
-  { id:'cox',      name:'Cox',      color:'#fb923c', re:/\bcox\b/gi },
-  { id:'optimum',  name:'Optimum',  color:'#facc15', re:/\b(optimum|altice)\b/gi },
-  { id:'dish',     name:'Dish',     color:'#ef4444', re:/\b(dish network|dish)\b/gi },
-  { id:'frontier', name:'Frontier', color:'#f87171', re:/\bfrontier\b/gi },
-];
+const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const COMPANIES = (window.PROVIDERS || []).map(p => {
+  const up = x => x.charAt(0).toUpperCase() + x.slice(1);
+  const names = [p.name, ...(p.aka || [])].map(x => x.toLowerCase())
+    .filter((x,i,arr) => arr.indexOf(x) === i).sort((a,b) => b.length - a.length)
+    .map(x => escRe(p.cs ? up(x) : x).replace(/\s+/g, '[\\s-]?'));
+  const body = '(?<![\\w&+])(?:' + names.join('|') + ')(?![\\w])';
+  // ambiguous common words (Cox, Dish, Max…) only count when capitalised in the transcript
+  const re = new RegExp(body, p.cs ? 'g' : 'gi');
+  return { id: p.name.toLowerCase().replace(/[^a-z0-9]+/g,'-'), name:p.name, color:p.color, re, cs:!!p.cs, p };
+});
 const SERVICES = [
   { id:'tv',        label:'TV',            color:'#a78bfa', re:/\b(tv|t\.v\.|television|cable|channels?|dvr|set[- ]top)\b/gi },
   { id:'internet',  label:'Internet',      color:'#22d3ee', re:/\b(internet|wi-?fi|broadband|router|modem|fiber|gig(?:abit)?)\b/gi },
@@ -319,6 +319,7 @@ function renderInfo(){
   $('companyChips').innerHTML = S.companies.map((c,i) =>
     `<span class="chip on" style="--c:${c.color}"><i></i>${esc(c.name)}<button data-rm="${i}" aria-label="Remove ${esc(c.name)}">✕</button></span>`).join('');
 
+  if (typeof renderDirectory==='function' && $('dirGrid')) renderDirectory();
   $('serviceChips').innerHTML = SERVICES.map(s =>
     `<span class="chip ${S.services.has(s.id)?'on':''}" style="--c:${s.color}" data-sv="${s.id}" role="button" tabindex="0"><i></i>${s.label}</span>`).join('');
 }
@@ -504,7 +505,7 @@ $('companyChips').addEventListener('click', e => {
 $('companyInput').addEventListener('keydown', e => {
   if (e.key !== 'Enter') return; e.preventDefault();
   const v = e.target.value.trim(); if (!v) return;
-  const known = COMPANIES.find(c => c.re.test(v) || c.name.toLowerCase()===v.toLowerCase()); COMPANIES.forEach(c => c.re.lastIndex = 0);
+  const known = COMPANIES.find(c => c.name.toLowerCase()===v.toLowerCase() || (c.re.lastIndex=0, c.re.test(v))); COMPANIES.forEach(c => c.re.lastIndex = 0);
   const entry = known ? {id:known.id,name:known.name,color:known.color} : {id:null,name:cap(v),color:'#94a3b8'};
   if (!S.companies.some(c => c.name===entry.name)) S.companies.push(entry);
   e.target.value=''; renderInfo();
@@ -622,6 +623,33 @@ $('dlBtn').onclick = () => {
   a.href = URL.createObjectURL(new Blob([txt], {type:'text/plain'}));
   a.download = 'transcript.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 };
+
+/* ───────────────────────── provider directory ───────────────────────── */
+const SVC_LABEL = {tv:'TV',internet:'Internet',phone:'Phone',mobile:'Mobile',streaming:'Streaming',security:'Security'};
+let dirCat = 'all', dirQ = '';
+function renderDirectory(){
+  const q = dirQ.trim().toLowerCase();
+  const list = COMPANIES.filter(c => (dirCat==='all' || c.p.cat.includes(dirCat)) &&
+    (!q || [c.name, c.p.note || '', ...(c.p.aka||[])].join(' ').toLowerCase().includes(q)));
+  $('dirCount').textContent = `· ${list.length} of ${COMPANIES.length}`;
+  $('dirGrid').innerHTML = list.map(c => {
+    const on = S.companies.some(x => x.id === c.id);
+    return `<button class="pcard ${on?'on':''}" style="--c:${c.color}" data-pid="${c.id}" type="button">
+      <span class="badge">${esc(c.name.replace(/[^A-Za-z0-9]/g,'').charAt(0).toUpperCase())}</span>
+      <span class="pinfo"><div class="pname">${esc(c.name)}</div><div class="pnote">${esc(c.p.note || c.p.aka.slice(0,2).join(', ') || '\u00a0')}</div>
+      <div class="psvc">${c.p.svc.map(s => `<i>${SVC_LABEL[s]}</i>`).join('')}</div></span></button>`;
+  }).join('') || '<p class="hint">No provider matches.</p>';
+}
+$('dirTabs').innerHTML = window.PROVIDER_CATS.map(([k,l]) => `<button class="tab ${k==='all'?'on':''}" data-cat="${k}" type="button">${l}</button>`).join('');
+$('dirTabs').addEventListener('click', e => { const b = e.target.closest('[data-cat]'); if (!b) return;
+  dirCat = b.dataset.cat; document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t===b)); renderDirectory(); });
+$('dirSearch').addEventListener('input', e => { dirQ = e.target.value; renderDirectory(); });
+$('dirGrid').addEventListener('click', e => {
+  const b = e.target.closest('[data-pid]'); if (!b) return;
+  const c = COMPANIES.find(x => x.id === b.dataset.pid), i = S.companies.findIndex(x => x.id === c.id);
+  if (i >= 0) S.companies.splice(i,1); else { S.companies.push({id:c.id,name:c.name,color:c.color}); c.p.svc.length===1 && S.services.add(c.p.svc[0]); }
+  renderInfo();
+});
 
 /* test hook */
 window.LiveCaptions = { onInterim, onFinal, state:S, secure, wipe };
