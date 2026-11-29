@@ -316,7 +316,7 @@ function lineHtml(text, hasCard){
 }
 function renderFeed(stick=true){
   const feed = $('feed');
-  const rows = S.lines.map(l => `<div class="line ${l.who||'customer'}"><time>${hhmmss(l.t)}</time><p><span class="who ${l.who||'customer'}">${l.who==='agent'?'Agent':'Customer'}</span>${lineHtml(l.text, l.card)}</p></div>`).join('');
+  const rows = S.lines.map((l,i) => `<div class="line ${l.who||'customer'}"><time>${hhmmss(l.t)}</time><p><button type="button" class="who ${l.who||'customer'}" data-flip="${i}" title="Wrong speaker? Click to switch">${l.who==='agent'?'Agent':'Customer'}</button>${lineHtml(l.text, l.card)}</p></div>`).join('');
   feed.innerHTML = rows || $('empty').outerHTML;
   if (stick) feed.scrollTop = feed.scrollHeight;
 }
@@ -739,6 +739,14 @@ function renderChecklist(){
                  ['Card', done], ['Secured', c.secured && done]];
   $('checklist').innerHTML = items.map(([l,ok]) => `<span class="ck ${ok?'done':''}">${l}</span>`).join('');
 }
+
+$('feed').addEventListener('click', e => {
+  const b = e.target.closest('[data-flip]'); if (!b) return;
+  const l = S.lines[+b.dataset.flip]; if (!l) return;
+  l.who = l.who === 'agent' ? 'customer' : 'agent';
+  if (l.who === 'customer' && ignoreAgent()){ extractEntities(l.text, true); extractCard(l.text, true); }   // it was the customer after all — capture it now
+  renderFeed(false); persist(); toast('Marked as ' + l.who);
+});
 
 /* ───────────────────────── speaker control ───────────────────────── */
 function setSpeaker(v){
