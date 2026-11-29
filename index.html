@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LiveCaptions – Call Assist</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="aurora" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+      <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7c8cff"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
+      <rect x="2" y="5" width="28" height="22" rx="7" fill="url(#lg)"/>
+      <rect x="7" y="12" width="9" height="3" rx="1.5" fill="#0b1020"/>
+      <rect x="18" y="12" width="7" height="3" rx="1.5" fill="#0b1020"/>
+      <rect x="7" y="18" width="5" height="3" rx="1.5" fill="#0b1020"/>
+      <rect x="14" y="18" width="11" height="3" rx="1.5" fill="#0b1020"/>
+    </svg>
+    <div>
+      <h1>LiveCaptions</h1>
+      <p>Call assist · auto-capture</p>
+    </div>
+  </div>
+
+  <div class="controls">
+    <span class="status" id="status"><i class="dot"></i><span id="statusText">Idle</span></span>
+    <canvas id="meter" width="84" height="28" title="Microphone level"></canvas>
+    <select id="lang" title="Recognition language" aria-label="Language">
+      <option value="en-US">English (US)</option>
+      <option value="en-GB">English (UK)</option>
+      <option value="es-US">Español (US)</option>
+      <option value="es-ES">Español (ES)</option>
+    </select>
+    <button class="btn ghost" id="demoBtn" type="button">▶ Demo call</button>
+    <button class="btn primary" id="micBtn" type="button">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
+      <span id="micLabel">Start captions</span>
+    </button>
+  </div>
+</header>
+
+<div class="banner" id="banner" hidden></div>
+
+<main class="layout">
+  <!-- LEFT : transcript -->
+  <section class="panel captions" aria-label="Live transcript">
+    <div class="panel-head">
+      <h2>Live transcript</h2>
+      <div class="head-actions">
+        <button class="btn mini" id="dlBtn" type="button">Download</button>
+        <button class="btn mini" id="clearBtn" type="button">Clear</button>
+      </div>
+    </div>
+    <div class="feed" id="feed" aria-live="polite">
+      <div class="empty" id="empty">
+        <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true"><circle cx="32" cy="32" r="30" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-width="2"/><path d="M32 40a6 6 0 0 0 6-6V22a6 6 0 0 0-12 0v12a6 6 0 0 0 6 6Zm10-6a10 10 0 0 1-20 0m10 10v6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+        <p>Press <b>Start captions</b> and speak, or run the <b>Demo call</b>.</p>
+      </div>
+    </div>
+    <div class="capbar" id="capbar" aria-hidden="true">
+      <span id="capFinal"></span><span id="capInterim"></span><span class="caret"></span>
+    </div>
+    <form class="manual" id="manualForm" autocomplete="off">
+      <input id="manualInput" type="text" placeholder="No mic? Type a line to simulate speech…" aria-label="Simulate a spoken line">
+      <button class="btn mini" type="submit">Send</button>
+    </form>
+  </section>
+
+  <!-- RIGHT : captured info + card -->
+  <aside class="side">
+    <section class="panel info" aria-label="Captured information">
+      <div class="panel-head"><h2>Captured info</h2><span class="hint">auto-filled · click to edit</span></div>
+
+      <label class="field">
+        <span class="label">Customer name <em class="tag" id="nameTag"></em></span>
+        <input id="nameInput" type="text" placeholder="Waiting for “my name is …”" autocomplete="off">
+      </label>
+
+      <div class="field">
+        <span class="label">Company</span>
+        <div class="chips" id="companyChips"></div>
+        <input id="companyInput" type="text" placeholder="Add another company, press Enter" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <span class="label">Services</span>
+        <div class="chips services" id="serviceChips"></div>
+      </div>
+    </section>
+
+    <section class="panel cardpanel" aria-label="Payment card">
+      <div class="panel-head">
+        <h2>Payment card</h2>
+        <span class="pill" id="cardState">Waiting</span>
+      </div>
+
+      <div class="cardwrap"><canvas id="cardCanvas" width="380" height="236"></canvas></div>
+
+      <label class="field">
+        <span class="label">Card number <em class="tag" id="cardTag"></em></span>
+        <div class="numrow">
+          <input id="cardNumber" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Spoken digits appear here">
+          <span class="luhn" id="luhn"></span>
+        </div>
+      </label>
+
+      <div class="row3">
+        <label class="field"><span class="label">Expiry</span>
+          <input id="cardExp" type="text" inputmode="numeric" placeholder="MM/YY" maxlength="5" autocomplete="off"></label>
+        <label class="field"><span class="label">CVV</span>
+          <input id="cardCvv" type="text" inputmode="numeric" placeholder="•••" maxlength="4" autocomplete="off"></label>
+        <label class="field grow"><span class="label">Name on card</span>
+          <input id="cardHolder" type="text" placeholder="optional" autocomplete="off"></label>
+      </div>
+
+      <div class="actions">
+        <button class="btn ghost" id="listenBtn" type="button" title="Start capturing the next spoken digits">● Listen for card</button>
+        <button class="btn secure" id="secureBtn" type="button">🔒 Secure ****</button>
+        <button class="btn ghost danger" id="wipeBtn" type="button">Wipe</button>
+      </div>
+
+      <div class="opts">
+        <label><input type="checkbox" id="autoSecure"> Auto-secure when complete</label>
+        <label><input type="checkbox" id="smartStart" checked> Smart start (no “card” keyword needed)</label>
+      </div>
+      <p class="note">Card data lives only in this tab’s memory — nothing is saved or sent anywhere. “Secure” masks it on screen, in the card canvas and in the transcript.</p>
+    </section>
+  </aside>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

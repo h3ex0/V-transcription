@@ -1,0 +1,631 @@
+/* LiveCaptions – call assist
+   Live speech -> transcript -> auto-capture (name, company, services, card). */
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+
+/* ───────────────────────── dictionaries ───────────────────────── */
+const COMPANIES = [
+  { id:'xfinity',  name:'Xfinity',  color:'#a78bfa', re:/\b(x\s?finity|comcast)\b/gi },
+  { id:'directv',  name:'DIRECTV',  color:'#22d3ee', re:/\b(direct\s?t\.?\s?v\.?|directv|directtv)\b/gi },
+  { id:'spectrum', name:'Spectrum', color:'#3b82f6', re:/\b(spectrum|charter)\b/gi },
+  { id:'att',      name:'AT&T',     color:'#38bdf8', re:/\b(at\s?(?:&|and)\s?t|a\.?t\.?&\.?t)\b/gi },
+  { id:'verizon',  name:'Verizon',  color:'#f43f5e', re:/\b(verizon|fios)\b/gi },
+  { id:'cox',      name:'Cox',      color:'#fb923c', re:/\bcox\b/gi },
+  { id:'optimum',  name:'Optimum',  color:'#facc15', re:/\b(optimum|altice)\b/gi },
+  { id:'dish',     name:'Dish',     color:'#ef4444', re:/\b(dish network|dish)\b/gi },
+  { id:'frontier', name:'Frontier', color:'#f87171', re:/\bfrontier\b/gi },
+];
+const SERVICES = [
+  { id:'tv',        label:'TV',            color:'#a78bfa', re:/\b(tv|t\.v\.|television|cable|channels?|dvr|set[- ]top)\b/gi },
+  { id:'internet',  label:'Internet',      color:'#22d3ee', re:/\b(internet|wi-?fi|broadband|router|modem|fiber|gig(?:abit)?)\b/gi },
+  { id:'phone',     label:'Home phone',    color:'#34d399', re:/\b(landline|home phone|voice (?:line|service))\b/gi },
+  { id:'mobile',    label:'Mobile',        color:'#fb923c', re:/\b(mobile|cell(?:ular| ?phone)?|wireless|sim card)\b/gi },
+  { id:'streaming', label:'Streaming',     color:'#f472b6', re:/\b(streaming|stream|netflix|hulu|peacock|hbo|max)\b/gi },
+  { id:'security',  label:'Home security', color:'#facc15', re:/\b(security(?! (?:code|number))|alarm|camera)s?\b/gi },
+];
+const BRAND = {
+  visa:{ name:'VISA',  len:[16], gaps:[4,8,12], g1:'#1d4ed8', g2:'#0ea5e9' },
+  mc:  { name:'MASTERCARD', len:[16], gaps:[4,8,12], g1:'#7c2d12', g2:'#f59e0b' },
+  amex:{ name:'AMEX',  len:[15], gaps:[4,10], g1:'#0f766e', g2:'#22d3ee' },
+  disc:{ name:'DISCOVER', len:[16], gaps:[4,8,12], g1:'#9a3412', g2:'#fb923c' },
+  diners:{ name:'DINERS', len:[14], gaps:[4,10], g1:'#334155', g2:'#64748b' },
+  jcb: { name:'JCB',   len:[16], gaps:[4,8,12], g1:'#14532d', g2:'#22c55e' },
+  none:{ name:'',      len:[16], gaps:[4,8,12], g1:'#312e81', g2:'#6d28d9' },
+};
+
+/* ───────────────────────── state ───────────────────────── */
+const S = {
+  listening:false, demo:false,
+  name:'', nameManual:false,
+  companies:[],            // [{id|null, name, color}]
+  services:new Set(),
+  lines:[],                // {t, text, card}
+  card:{ digits:'', preview:'', exp:'', cvv:'', holder:'', active:false, manual:false,
+         armedUntil:0, lastDigitAt:0, pending:null, pendingUntil:0, secured:false, changeAt:0 },
+};
+
+/* ───────────────────────── helpers ───────────────────────── */
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const cap = s => s.replace(/(^|[\s'-])([a-z])/g, (_,a,b) => a + b.toUpperCase());
+const hhmmss = d => d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+
+/* ───────────────────────── digit parsing ─────────────────────────
+   Understands: 4111, "four one one one", "oh", "double four", "forty one",
+   "twenty twenty eight", and tolerant homophones (for / to / won …).   */
+const ONES = {zero:0,oh:0,o:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9};
+const HOMO = {to:2,too:2,for:4,fore:4,won:1,ate:8,tree:3,free:3,sex:6,fife:5};
+const TEENS = {ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19};
+const TENS = {twenty:2,thirty:3,forty:4,fourty:4,fifty:5,sixty:6,seventy:7,eighty:8,ninety:9};
+
+function digitRuns(text){
+  const toks = [];
+  const re = /[A-Za-z0-9']+/g; let m;
+  while ((m = re.exec(text))) toks.push({ w:m[0].toLowerCase(), s:m.index, e:m.index+m[0].length });
+  // classify
+  const kind = toks.map(t => /^\d+$/.test(t.w) ? 'd' : (t.w in ONES && t.w !== 'o') || t.w in TEENS || t.w in TENS || t.w==='double' || t.w==='triple' ? 'd'
+                  : (t.w==='o' || t.w in HOMO) ? 'h' : null);
+  // homophone only counts when touching a definite digit token
+  for (let pass=0; pass<3; pass++)
+    kind.forEach((k,i) => { if (k==='h' && (kind[i-1]==='d' || kind[i+1]==='d')) kind[i]='d'; });
+  const runs = []; let cur = null;
+  for (let i=0; i<toks.length; i++){
+    if (kind[i] !== 'd'){ cur = null; continue; }
+    const t = toks[i], w = t.w; let d = '';
+    if (/^\d+$/.test(w)) d = w;
+    else if (w in TEENS) d = String(TEENS[w]);
+    else if (w in TENS){
+      const nx = toks[i+1];
+      if (nx && kind[i+1]==='d' && nx.w in ONES && ONES[nx.w] > 0 && nx.w!=='o'){ d = TENS[w]+''+ONES[nx.w]; i++; t.e = nx.e; }
+      else d = TENS[w]+'0';
+    }
+    else if (w==='double' || w==='triple'){
+      const nx = toks[i+1];
+      const v = nx && (nx.w in ONES ? ONES[nx.w] : nx.w in HOMO ? HOMO[nx.w] : /^\d$/.test(nx.w) ? +nx.w : null);
+      if (v === null || v === undefined) { cur = null; continue; }
+      d = String(v).repeat(w==='double'?2:3); i++; t.e = nx.e;
+    }
+    else d = String(w in ONES ? ONES[w] : HOMO[w]);
+    if (!cur){ cur = { digits:'', start:t.s, end:t.e }; runs.push(cur); }
+    cur.digits += d; cur.end = t.e;
+  }
+  return runs;
+}
+
+/* ───────────────────────── card utils ───────────────────────── */
+function brandOf(d){
+  if (/^4/.test(d)) return 'visa';
+  if (/^(5[1-5]|2(2[2-9][1-9]|2[3-9]|[3-6]|7[01]|720))/.test(d)) return 'mc';
+  if (/^3[47]/.test(d)) return 'amex';
+  if (/^(6011|65|64[4-9])/.test(d)) return 'disc';
+  if (/^(36|38|30[0-5])/.test(d)) return 'diners';
+  if (/^35/.test(d)) return 'jcb';
+  return 'none';
+}
+const expectedLen = d => BRAND[brandOf(d)].len[0];
+function luhn(d){
+  let sum=0, alt=false;
+  for (let i=d.length-1;i>=0;i--){ let n=+d[i]; if(alt){n*=2; if(n>9)n-=9;} sum+=n; alt=!alt; }
+  return d.length>=12 && sum%10===0;
+}
+function groupDigits(d){
+  const gaps = BRAND[brandOf(d)].gaps; let out='';
+  for (let i=0;i<d.length;i++){ if (gaps.includes(i)) out+=' '; out+=d[i]; }
+  return out;
+}
+function parseExpiry(d){
+  let m,y;
+  if (d.length===3){ m=d[0]; y=d.slice(1); }
+  else if (d.length===4){ m=d.slice(0,2); y=d.slice(2); }
+  else if (d.length>=5){ m=d.slice(0,d.length-4); y=d.slice(-2); }
+  else return null;
+  if (+m<1 || +m>12) return null;
+  return m.padStart(2,'0') + '/' + y;
+}
+
+/* ───────────────────────── entity extraction ───────────────────────── */
+const STOP = new Set(('calling looking trying having interested with from at a an the just not here so and but going planning wanting ' +
+  'wondering actually currently still also very really sorry good fine great okay ok ready new on in to for about your my yes no sure ' +
+  'probably happy glad thinking hoping been getting paying one customer of is it how what who need want would like wanted can could ' +
+  'please thanks thank you i im speaking calling today again back there then now having having doing trying using phone told sir mam ' +
+  'speaking xfinity comcast directv spectrum charter verizon cox optimum dish frontier').split(/\s+/));
+const NAME_STRONG = [
+  /\b(?:my (?:full |first )?name(?: is|'s)|name(?: is|'s)|you(?:'re| are) speaking (?:with|to)|speaking with|call me)\s+([A-Za-z][A-Za-z'-]+)(?:\s+([A-Za-z][A-Za-z'-]+))?/i,
+];
+const NAME_WEAK = /\b(?:this is|i am|i'm|it's|its)\s+([A-Z][A-Za-z'-]+)(?:\s+([A-Z][A-Za-z'-]+))?/;
+const HOLDER_RE = /\bname on (?:the |my )?card(?: is|'s)?\s+([A-Za-z][A-Za-z'-]+)(?:\s+([A-Za-z][A-Za-z'-]+))?(?:\s+([A-Za-z][A-Za-z'-]+))?/i;
+
+function findName(text){
+  const pick = (m, weak) => {
+    if (!m) return null;
+    const parts = [m[1], m[2]].filter((w,i) => w && !STOP.has(w.toLowerCase()) && (i===0 || true));
+    if (!m[1] || STOP.has(m[1].toLowerCase())) return null;
+    const out = [m[1]];
+    if (m[2] && !STOP.has(m[2].toLowerCase())) out.push(m[2]);
+    const start = m.index + m[0].indexOf(m[1]);
+    const str = out.join(' ');
+    return { name: cap(str.toLowerCase()), start, end: start + str.length, weak };
+  };
+  for (const re of NAME_STRONG){ const r = pick(text.match(re), false); if (r) return r; }
+  return pick(text.match(NAME_WEAK), true);
+}
+
+function allMatches(text){
+  const ranges = [];
+  COMPANIES.forEach(c => { c.re.lastIndex = 0; let m; while((m = c.re.exec(text))) ranges.push({s:m.index,e:m.index+m[0].length,cls:'co',ref:c}); });
+  SERVICES.forEach(c => { c.re.lastIndex = 0; let m; while((m = c.re.exec(text))) ranges.push({s:m.index,e:m.index+m[0].length,cls:'sv',ref:c}); });
+  return ranges;
+}
+
+function extractEntities(text, final){
+  const found = allMatches(text);
+  let changed = false;
+  found.forEach(r => {
+    if (r.cls==='co' && !S.companies.some(c => c.id===r.ref.id)){ S.companies.push({id:r.ref.id,name:r.ref.name,color:r.ref.color}); changed = true; }
+    if (r.cls==='sv' && !S.services.has(r.ref.id)){ S.services.add(r.ref.id); changed = true; }
+  });
+  if (final && !S.nameManual){
+    const n = findName(text);
+    if (n && (!S.name || !n.weak)){ if (S.name !== n.name){ S.name = n.name; changed = true; } }
+  }
+  if (final){
+    const h = text.match(HOLDER_RE);
+    if (h && !S.card.holder){ S.card.holder = cap(h.slice(1).filter(Boolean).filter(w=>!STOP.has(w.toLowerCase())).join(' ').toLowerCase()); changed = true; }
+  }
+  if (changed) renderInfo();
+}
+
+/* ───────────────────────── card capture ───────────────────────── */
+const CARD_WORDS = /\b(card|credit|debit|visa|master ?card|amex|american express|discover|payment)\b/i;
+const NON_CARD   = /\b(phone|call ?back|zip|postal|account|address|street|social|ssn|apartment|apt|order)\b/i;
+const EXP_WORDS  = /\b(expir\w*|exp)\b/gi;
+const CVV_WORDS  = /\b(cvv|cvc|security code|verification (?:code|number))\b/gi;
+const validPrefix = d => brandOf(d) !== 'none';
+
+function ownerRuns(text){
+  // assign each digit run to 'exp' | 'cvv' | null (card number) by the nearest preceding keyword
+  const marks = [];
+  let m;
+  EXP_WORDS.lastIndex = 0; while((m = EXP_WORDS.exec(text))) marks.push({i:m.index+m[0].length,t:'exp'});
+  CVV_WORDS.lastIndex = 0; while((m = CVV_WORDS.exec(text))) marks.push({i:m.index+m[0].length,t:'cvv'});
+  marks.sort((a,b) => a.i-b.i);
+  const runs = digitRuns(text);
+  runs.forEach(r => { r.owner = null; marks.forEach(k => { if (k.i <= r.start) r.owner = k.t; }); });
+  return { runs, marks, lastMark: marks[marks.length-1] };
+}
+
+function setCardDigits(d){
+  const c = S.card; d = d.slice(0,19);
+  if (d !== c.digits){ c.digits = d; c.changeAt = performance.now(); }
+}
+
+function extractCard(text, final){
+  const c = S.card, now = Date.now();
+  if (c.secured && final && !c.active && c.digits.length >= expectedLen(c.digits)) return;
+  const lower = text.toLowerCase();
+  if (CARD_WORDS.test(lower)) c.armedUntil = now + 60000;
+  const { runs, lastMark } = ownerRuns(text);
+  const segmentOnlyDigits = runs.length===1 && text.replace(/[^A-Za-z0-9]/g,'').length <= runs[0].digits.length+6;
+  let preview = '';
+  let tail = c.digits;
+
+  runs.forEach(r => {
+    let owner = r.owner;
+    if (!owner && c.pending && now < c.pendingUntil) owner = c.pending;
+    if (owner==='exp'){
+      if (!final) return;
+      const e = parseExpiry(r.digits); if (e){ c.exp = e; c.pending = null; renderCard(); }
+      return;
+    }
+    if (owner==='cvv'){
+      if (!final) return;
+      if (r.digits.length>=3 && r.digits.length<=4){ c.cvv = r.digits; c.pending = null; renderCard(); }
+      return;
+    }
+    // card number run
+    if (c.manual) return;
+    const armed = now < c.armedUntil || c.active ||
+      (S.smart && tail.length===0 && r.digits.length>=8 && validPrefix(r.digits) && !NON_CARD.test(lower));
+    if (!armed) return;
+    if (r.digits.length < 2 && !segmentOnlyDigits) return;
+    const room = Math.max(0, (tail.length ? expectedLen(tail) : 19) - tail.length);
+    const take = r.digits.slice(0, room || 0);
+    if (!take && tail.length) return;
+    if (final){ tail += take; }
+    else preview += take;
+  });
+
+  // keyword with no digits after it yet → remember what the next digits are for
+  if (final && lastMark && !runs.some(r => r.start >= (lastMark.i))){ c.pending = lastMark.t; c.pendingUntil = now + 20000; }
+
+  if (final){
+    if (tail !== c.digits){
+      c.active = true; c.lastDigitAt = now; setCardDigits(tail);
+      if (c.digits.length >= expectedLen(c.digits)){
+        c.active = false; c.armedUntil = 0;
+        if ($('autoSecure').checked) secure(true);
+      }
+    }
+    c.preview = '';
+  } else {
+    const room = Math.max(0, (c.digits ? expectedLen(c.digits) : 19) - c.digits.length);
+    const p = preview.slice(0, room);
+    if (p !== c.preview){ c.preview = p; c.changeAt = performance.now(); if (p) c.lastDigitAt = now; }
+  }
+  renderCard();
+}
+
+/* ───────────────────────── transcript ───────────────────────── */
+function lineHtml(text, hasCard){
+  const ranges = allMatches(text);
+  const n = findName(text); if (n) ranges.push({s:n.start,e:n.end,cls:'nm'});
+  if (hasCard) ownerRuns(text).runs.forEach(r => { if (r.digits.length>=2) ranges.push({s:r.start,e:r.end,cls:'cd',digits:true}); });
+  ranges.sort((a,b) => a.s-b.s || b.e-a.e);
+  let out='', pos=0;
+  for (const r of ranges){
+    if (r.s < pos) continue;
+    out += esc(text.slice(pos, r.s));
+    let seg = text.slice(r.s, r.e);
+    if (r.digits && S.card.secured) seg = '••••';
+    out += `<mark class="${r.cls}">${esc(seg)}</mark>`;
+    pos = r.e;
+  }
+  return out + esc(text.slice(pos));
+}
+function renderFeed(stick=true){
+  const feed = $('feed');
+  const rows = S.lines.map(l => `<div class="line"><time>${hhmmss(l.t)}</time><p>${lineHtml(l.text, l.card)}</p></div>`).join('');
+  feed.innerHTML = rows || $('empty').outerHTML;
+  if (stick) feed.scrollTop = feed.scrollHeight;
+}
+function addLine(text){
+  const hasCard = ownerRuns(text).runs.some(r => r.digits.length>=2);
+  S.lines.push({ t:new Date(), text, card:hasCard });
+  renderFeed();
+}
+
+function setCaption(finalText, interim){
+  $('capFinal').textContent = finalText || '';
+  $('capInterim').textContent = interim || '';
+}
+let capTimer = 0;
+function showInterim(t){ clearTimeout(capTimer); setCaption('', t); }
+function showFinal(t){
+  setCaption(t, ''); clearTimeout(capTimer);
+  capTimer = setTimeout(() => setCaption('', ''), 5000);
+}
+
+function onInterim(text){
+  text = text.trim(); if (!text) return;
+  showInterim(text);
+  extractEntities(text, false);
+  extractCard(text, false);
+}
+function onFinal(text){
+  text = text.trim(); if (!text) return;
+  showFinal(text);
+  addLine(text);
+  extractEntities(text, true);
+  extractCard(text, true);
+}
+
+/* ───────────────────────── render: info ───────────────────────── */
+function renderInfo(){
+  const ni = $('nameInput');
+  if (document.activeElement !== ni) ni.value = S.name;
+  $('nameTag').textContent = S.name ? (S.nameManual ? 'edited' : 'auto') : '';
+  $('nameTag').className = 'tag ' + (S.nameManual ? 'manual' : 'auto');
+
+  $('companyChips').innerHTML = S.companies.map((c,i) =>
+    `<span class="chip on" style="--c:${c.color}"><i></i>${esc(c.name)}<button data-rm="${i}" aria-label="Remove ${esc(c.name)}">✕</button></span>`).join('');
+
+  $('serviceChips').innerHTML = SERVICES.map(s =>
+    `<span class="chip ${S.services.has(s.id)?'on':''}" style="--c:${s.color}" data-sv="${s.id}" role="button" tabindex="0"><i></i>${s.label}</span>`).join('');
+}
+
+/* ───────────────────────── render: card ───────────────────────── */
+const mask = d => d.replace(/\d/g,'*');
+function shownNumber(){ const f = groupDigits(S.card.digits); return S.card.secured ? mask(f) : f; }
+
+function renderCard(){
+  const c = S.card, num = $('cardNumber'), tot = c.digits.length;
+  if (document.activeElement !== num || c.secured) num.value = shownNumber();
+  num.readOnly = c.secured;
+  const setIf = (el, v) => { if (document.activeElement !== el) el.value = v; };
+  setIf($('cardExp'), c.secured && c.exp ? '**/**' : c.exp);
+  setIf($('cardCvv'), c.secured && c.cvv ? mask(c.cvv) : c.cvv);
+  setIf($('cardHolder'), c.holder);
+  $('cardExp').readOnly = $('cardCvv').readOnly = c.secured;
+
+  const exp = expectedLen(c.digits);
+  const luhnEl = $('luhn');
+  if (tot >= exp){ const ok = luhn(c.digits); luhnEl.textContent = ok ? '✓ valid' : '✕ check'; luhnEl.className = 'luhn ' + (ok?'ok':'bad'); }
+  else { luhnEl.textContent = tot ? `${tot}/${exp}` : ''; luhnEl.className = 'luhn'; }
+
+  const pill = $('cardState'); let txt='Waiting', cls='pill';
+  if (c.secured){ txt='Secured 🔒'; cls+=' sec'; }
+  else if (c.active || c.preview){ txt = `Listening · ${tot + c.preview.length}/${exp}`; cls+=' listen'; }
+  else if (tot >= exp){ txt = luhn(c.digits) ? 'Captured · valid' : 'Captured · check digits'; cls += luhn(c.digits) ? ' ok' : ' warn'; }
+  else if (tot){ txt = `Partial ${tot}/${exp}`; cls+=' warn'; }
+  else if (Date.now() < c.armedUntil){ txt = 'Armed'; cls+=' warn'; }
+  pill.textContent = txt; pill.className = cls;
+
+  $('cardTag').textContent = tot ? (c.manual ? 'edited' : 'auto') : '';
+  $('cardTag').className = 'tag ' + (c.manual ? 'manual' : 'auto');
+  const sb = $('secureBtn');
+  sb.textContent = c.secured ? '👁 Reveal' : '🔒 Secure ****';
+  sb.classList.toggle('on', c.secured);
+  $('listenBtn').classList.toggle('armed', c.active || Date.now() < c.armedUntil && !tot);
+  if (c.secured) renderFeed(false);
+  dirty = true;
+}
+
+/* ───────────────────────── card canvas ───────────────────────── */
+const cv = $('cardCanvas'), cx = cv.getContext('2d');
+let dirty = true;
+(function hidpi(){ const r = window.devicePixelRatio || 1; cv.width = 380*r; cv.height = 236*r; cx.scale(r,r); })();
+
+function rr(x,y,w,h,r){ cx.beginPath(); cx.roundRect ? cx.roundRect(x,y,w,h,r) : cx.rect(x,y,w,h); }
+function drawCard(t){
+  const c = S.card, W=380, H=236;
+  const total = c.digits + c.preview;
+  const b = BRAND[brandOf(total)];
+  cx.clearRect(0,0,W,H);
+  // body
+  const g = cx.createLinearGradient(0,0,W,H); g.addColorStop(0,b.g1); g.addColorStop(1,b.g2);
+  rr(0,0,W,H,20); cx.fillStyle = g; cx.fill();
+  // shine
+  const sh = cx.createRadialGradient(W*.85,-20,10,W*.85,-20,260); sh.addColorStop(0,'rgba(255,255,255,.35)'); sh.addColorStop(1,'rgba(255,255,255,0)');
+  cx.fillStyle = sh; rr(0,0,W,H,20); cx.fill();
+  cx.strokeStyle='rgba(255,255,255,.18)'; cx.lineWidth=1; rr(.5,.5,W-1,H-1,20); cx.stroke();
+
+  // listening scan line
+  if (c.active || c.preview){
+    const x = ((t/9) % (W+120)) - 60;
+    const sg = cx.createLinearGradient(x-50,0,x+50,0); sg.addColorStop(0,'rgba(255,255,255,0)'); sg.addColorStop(.5,'rgba(255,255,255,.22)'); sg.addColorStop(1,'rgba(255,255,255,0)');
+    cx.save(); rr(0,0,W,H,20); cx.clip(); cx.fillStyle=sg; cx.fillRect(x-50,0,100,H); cx.restore();
+  }
+
+  // chip
+  const cg = cx.createLinearGradient(30,60,76,100); cg.addColorStop(0,'#fde68a'); cg.addColorStop(1,'#d19b2c');
+  rr(30,62,48,36,7); cx.fillStyle=cg; cx.fill();
+  cx.strokeStyle='rgba(0,0,0,.28)'; cx.lineWidth=1;
+  cx.beginPath(); cx.moveTo(30,80); cx.lineTo(78,80); cx.moveTo(54,62); cx.lineTo(54,98); cx.stroke();
+  // contactless
+  cx.strokeStyle='rgba(255,255,255,.8)'; cx.lineWidth=2.2; cx.lineCap='round';
+  for (let i=0;i<3;i++){ cx.beginPath(); cx.arc(100,80,10+i*7,-.7,.7); cx.stroke(); }
+
+  // brand mark
+  cx.fillStyle='#fff'; cx.textAlign='right'; cx.textBaseline='middle';
+  if (b.name==='MASTERCARD'){
+    cx.globalAlpha=.9; cx.fillStyle='#eb001b'; cx.beginPath(); cx.arc(322,50,17,0,7); cx.fill();
+    cx.fillStyle='#f79e1b'; cx.beginPath(); cx.arc(342,50,17,0,7); cx.fill(); cx.globalAlpha=1;
+  } else if (b.name){
+    cx.font = b.name==='VISA' ? 'italic 800 28px system-ui,sans-serif' : '800 17px system-ui,sans-serif';
+    cx.fillText(b.name, W-30, 50);
+  } else { cx.font='600 12px system-ui,sans-serif'; cx.fillStyle='rgba(255,255,255,.55)'; cx.fillText('CARD', W-30, 50); }
+
+  // number
+  const gaps = b.gaps, len = Math.max(b.len[0], total.length);
+  cx.font = '600 25px ui-monospace,"SF Mono",Consolas,monospace'; cx.textAlign='left'; cx.textBaseline='alphabetic';
+  const adv = 15.4, gapW = 11; let x = 30;
+  const age = performance.now() - c.changeAt;
+  for (let i=0;i<len;i++){
+    if (gaps.includes(i)) x += gapW;
+    const have = i < c.digits.length, prev = !have && i < total.length;
+    let ch = have || prev ? (c.secured && have ? '*' : total[i]) : '•';
+    cx.save();
+    const fresh = (have || prev) && i === total.length-1 && age < 450;
+    cx.globalAlpha = have ? 1 : prev ? .75 : .32;
+    if (fresh){ const k = 1 + .35*(1-age/450); cx.translate(x+adv/2,150); cx.scale(k,k); cx.translate(-(x+adv/2),-150); cx.shadowColor='#fff'; cx.shadowBlur=14; }
+    cx.fillStyle = '#fff'; cx.shadowColor = fresh ? '#fff' : 'rgba(0,0,0,.35)'; cx.shadowBlur = fresh ? 14 : 3; cx.shadowOffsetY = fresh?0:1;
+    cx.fillText(ch, x, 156);
+    cx.restore();
+    x += adv;
+  }
+
+  // footer
+  cx.shadowBlur=0; cx.shadowOffsetY=0;
+  cx.font='600 9px system-ui,sans-serif'; cx.fillStyle='rgba(255,255,255,.6)';
+  cx.fillText('CARDHOLDER', 30, 186); cx.fillText('EXPIRES', 270, 186);
+  cx.font='600 16px system-ui,sans-serif'; cx.fillStyle='#fff';
+  const holder = (c.holder || S.name || 'FULL NAME').toUpperCase();
+  cx.fillText(holder.length>22 ? holder.slice(0,21)+'…' : holder, 30, 208);
+  cx.font='600 16px ui-monospace,Consolas,monospace';
+  cx.fillText(c.exp ? (c.secured ? '**/**' : c.exp) : 'MM/YY', 270, 208);
+  if (c.secured){
+    cx.font='700 11px system-ui,sans-serif'; cx.fillStyle='#fed7aa'; cx.textAlign='right'; cx.fillText('🔒 SECURED', W-30, 208);
+  }
+}
+(function loop(t){
+  const c = S.card, animating = c.active || c.preview || performance.now() - c.changeAt < 500;
+  if (dirty || animating){ drawCard(t); dirty = false; }
+  requestAnimationFrame(loop);
+})(0);
+
+/* ───────────────────────── card actions ───────────────────────── */
+function secure(on){
+  S.card.secured = on;
+  if (on) S.card.active = false;
+  renderCard(); renderFeed(false);
+}
+function wipe(){
+  const c = S.card;
+  Object.assign(c, { digits:'', preview:'', exp:'', cvv:'', holder:'', active:false, manual:false, armedUntil:0, pending:null, secured:false, changeAt:performance.now() });
+  renderCard(); renderFeed(false);
+}
+$('secureBtn').onclick = () => secure(!S.card.secured);
+$('wipeBtn').onclick = wipe;
+$('listenBtn').onclick = () => {
+  const c = S.card; c.manual = false; c.secured = false;
+  if (c.digits.length >= expectedLen(c.digits)) c.digits = '';   // new capture
+  c.active = true; c.lastDigitAt = Date.now(); c.armedUntil = Date.now() + 60000; renderCard();
+};
+S.smart = true;
+$('smartStart').onchange = e => S.smart = e.target.checked;
+
+$('cardNumber').addEventListener('input', e => {
+  const el = e.target;
+  const caretDigits = el.value.slice(0, el.selectionStart).replace(/\D/g,'').length;
+  const d = el.value.replace(/\D/g,'').slice(0,19);
+  S.card.manual = true; S.card.active = false; S.card.preview = '';
+  setCardDigits(d);
+  el.value = groupDigits(d);
+  let pos = 0, seen = 0;
+  while (pos < el.value.length && seen < caretDigits){ if (/\d/.test(el.value[pos])) seen++; pos++; }
+  el.setSelectionRange(pos,pos);
+  renderCard();
+});
+$('cardExp').addEventListener('input', e => {
+  let d = e.target.value.replace(/\D/g,'').slice(0,4);
+  S.card.exp = d.length>2 ? d.slice(0,2)+'/'+d.slice(2) : d; e.target.value = S.card.exp; dirty = true;
+});
+$('cardCvv').addEventListener('input', e => { S.card.cvv = e.target.value.replace(/\D/g,'').slice(0,4); e.target.value = S.card.cvv; });
+$('cardHolder').addEventListener('input', e => { S.card.holder = e.target.value; dirty = true; });
+['cardNumber','cardExp','cardCvv','cardHolder'].forEach(id => $(id).addEventListener('blur', renderCard));
+
+// silence timeout → stop "listening" state
+setInterval(() => {
+  const c = S.card;
+  if (c.active && Date.now() - c.lastDigitAt > 15000){ c.active = false; renderCard(); }
+  else if (!c.active && c.armedUntil && Date.now() > c.armedUntil){ c.armedUntil = 0; renderCard(); }
+}, 700);
+
+/* ───────────────────────── info editing ───────────────────────── */
+$('nameInput').addEventListener('input', e => {
+  S.name = e.target.value.trim(); S.nameManual = !!S.name;
+  $('nameTag').textContent = S.name ? 'edited' : ''; $('nameTag').className = 'tag manual'; dirty = true;
+});
+$('nameInput').addEventListener('blur', renderInfo);
+$('companyChips').addEventListener('click', e => {
+  const b = e.target.closest('[data-rm]'); if (!b) return;
+  S.companies.splice(+b.dataset.rm, 1); renderInfo();
+});
+$('companyInput').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return; e.preventDefault();
+  const v = e.target.value.trim(); if (!v) return;
+  const known = COMPANIES.find(c => c.re.test(v) || c.name.toLowerCase()===v.toLowerCase()); COMPANIES.forEach(c => c.re.lastIndex = 0);
+  const entry = known ? {id:known.id,name:known.name,color:known.color} : {id:null,name:cap(v),color:'#94a3b8'};
+  if (!S.companies.some(c => c.name===entry.name)) S.companies.push(entry);
+  e.target.value=''; renderInfo();
+});
+const toggleSv = el => { const id = el.dataset.sv; if (!id) return; S.services.has(id) ? S.services.delete(id) : S.services.add(id); renderInfo(); };
+$('serviceChips').addEventListener('click', e => { const c = e.target.closest('[data-sv]'); if (c) toggleSv(c); });
+$('serviceChips').addEventListener('keydown', e => { if (e.key==='Enter' || e.key===' '){ const c = e.target.closest('[data-sv]'); if (c){ e.preventDefault(); toggleSv(c); } } });
+
+/* ───────────────────────── speech recognition ───────────────────────── */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, wantListening = false, mic = null;
+
+function setStatus(txt, cls=''){ $('statusText').textContent = txt; $('status').className = 'status ' + cls; }
+function banner(msg){ const b = $('banner'); b.hidden = !msg; b.textContent = msg || ''; }
+
+function buildRec(){
+  const r = new SR();
+  r.continuous = true; r.interimResults = true; r.maxAlternatives = 1; r.lang = $('lang').value;
+  r.onresult = ev => {
+    let interim = '';
+    for (let i = ev.resultIndex; i < ev.results.length; i++){
+      const res = ev.results[i], t = res[0].transcript;
+      if (res.isFinal) onFinal(t); else interim += t;
+    }
+    if (interim) onInterim(interim);
+  };
+  r.onerror = ev => {
+    if (ev.error === 'no-speech' || ev.error === 'aborted') return;
+    if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed'){ wantListening = false; banner('Microphone permission was blocked. Allow mic access in the browser address bar and try again.'); }
+    else if (ev.error === 'network') banner('Speech service unreachable (network). Check your connection.');
+    else banner('Speech error: ' + ev.error);
+  };
+  r.onend = () => { if (wantListening){ try { r.lang = $('lang').value; r.start(); } catch(_){ setTimeout(() => wantListening && buildAndStart(), 400); } } else uiIdle(); };
+  return r;
+}
+function buildAndStart(){ rec = buildRec(); try { rec.start(); } catch(e){ banner('Could not start recognition: ' + e.message); } }
+
+function uiIdle(){ setStatus('Idle'); $('micLabel').textContent = 'Start captions'; $('micBtn').classList.remove('on'); }
+async function startMic(){
+  if (!SR){ banner('This browser has no Web Speech API. Use Chrome or Edge (Windows/Mac/Android), or try the Demo call / type a line below.'); return; }
+  banner('');
+  wantListening = true; buildAndStart();
+  setStatus('Listening', 'live'); $('micLabel').textContent = 'Stop captions'; $('micBtn').classList.add('on');
+  startMeter();
+}
+function stopMic(){
+  wantListening = false; try { rec && rec.stop(); } catch(_){}
+  stopMeter(); uiIdle(); setCaption('', '');
+}
+$('micBtn').onclick = () => wantListening ? stopMic() : startMic();
+$('lang').onchange = () => { if (wantListening){ try { rec.stop(); } catch(_){} } };
+
+/* mic level meter (visual only) */
+const mc = $('meter'), mx = mc.getContext('2d');
+function drawMeter(level){
+  mx.clearRect(0,0,mc.width,mc.height);
+  const bars = 12, w = 4, gap = 3.2;
+  for (let i=0;i<bars;i++){
+    const on = level*bars*1.4 > i, h = 6 + (i%4)*4 + (on ? 4 : 0);
+    mx.fillStyle = on ? (i>9?'#fb7185':i>6?'#fbbf24':'#34d399') : 'rgba(255,255,255,.12)';
+    mx.fillRect(6 + i*(w+gap), (mc.height-h)/2, w, h);
+  }
+}
+drawMeter(0);
+async function startMeter(){
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:false, noiseSuppression:false } });
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const an = ac.createAnalyser(); an.fftSize = 512; ac.createMediaStreamSource(stream).connect(an);
+    const buf = new Uint8Array(an.fftSize); let raf = 0;
+    const tick = () => { an.getByteTimeDomainData(buf); let s=0; for (const v of buf) s += (v-128)*(v-128); drawMeter(Math.min(1, Math.sqrt(s/buf.length)/40)); raf = requestAnimationFrame(tick); };
+    tick(); mic = { stream, ac, stop(){ cancelAnimationFrame(raf); stream.getTracks().forEach(t=>t.stop()); ac.close(); } };
+  } catch(_){ /* meter is optional */ }
+}
+function stopMeter(){ if (mic){ mic.stop(); mic = null; } drawMeter(0); }
+
+/* ───────────────────────── manual line + demo ───────────────────────── */
+$('manualForm').addEventListener('submit', e => { e.preventDefault(); const i = $('manualInput'); if (i.value.trim()) onFinal(i.value); i.value=''; });
+
+const DEMO = [
+  "Thanks for calling, how can I help you today?",
+  "Hi, my name is Maria Gonzalez and I'm calling about my Xfinity account.",
+  "I'd like to move my TV and internet over from Spectrum, and maybe look at DirecTV for the sports channels.",
+  "Great, I can set that up. What card would you like to use for the first payment?",
+  "Sure, the card number is four one one one, one one one one",
+  "one one one one, one one one one",
+  "expiration date oh three twenty eight",
+  "and the security code is seven three one",
+];
+let demoToken = 0;
+async function runDemo(){
+  if (S.demo){ demoToken++; S.demo = false; $('demoBtn').textContent = '▶ Demo call'; return; }
+  wipeAll(); const my = ++demoToken; S.demo = true;
+  $('demoBtn').textContent = '■ Stop demo'; setStatus('Demo', 'demo');
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  for (const line of DEMO){
+    const words = line.split(' ');
+    for (let i=1;i<=words.length;i++){ if (my!==demoToken) break; onInterim(words.slice(0,i).join(' ')); await sleep(120); }
+    if (my!==demoToken) break;
+    onFinal(line); await sleep(700);
+  }
+  if (my===demoToken){ S.demo = false; $('demoBtn').textContent = '▶ Demo call'; setStatus(wantListening?'Listening':'Idle', wantListening?'live':''); }
+}
+$('demoBtn').onclick = runDemo;
+
+/* ───────────────────────── misc buttons ───────────────────────── */
+function wipeAll(){
+  S.lines = []; S.name=''; S.nameManual=false; S.companies=[]; S.services=new Set();
+  wipe(); renderInfo(); renderFeed(); setCaption('','');
+}
+$('clearBtn').onclick = wipeAll;
+$('dlBtn').onclick = () => {
+  const txt = S.lines.map(l => `[${hhmmss(l.t)}] ` + (l.card && S.card.secured ? l.text.replace(/\S*\d\S*/g,'****') : l.text)).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([txt], {type:'text/plain'}));
+  a.download = 'transcript.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+
+/* test hook */
+window.LiveCaptions = { onInterim, onFinal, state:S, secure, wipe };
+
+renderInfo(); renderCard(); renderFeed();
+if (!SR) banner('Live speech needs Chrome or Edge. You can still try the Demo call or type lines in the box below the transcript.');
+})();
