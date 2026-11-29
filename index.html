@@ -27,6 +27,7 @@
 
   <div class="controls">
     <span class="status" id="status"><i class="dot"></i><span id="statusText">Idle</span></span>
+    <span class="timer" id="timer" title="Call duration">00:00</span>
     <canvas id="meter" width="84" height="28" title="Microphone level"></canvas>
     <select id="lang" title="Recognition language" aria-label="Language">
       <option value="en-US">English (US)</option>
@@ -38,6 +39,7 @@
       <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
       <span id="micLabel">Start captions</span>
     </button>
+    <button class="btn ghost" id="endBtn" type="button" title="Alt+E">End call</button>
   </div>
 </header>
 
@@ -59,8 +61,17 @@
         <p>Press <b>Start captions</b> and talk — name, provider, services and card details fill in on their own.</p>
       </div>
     </div>
+    <div class="speakerbar">
+      <span class="sb-label">Speaker</span>
+      <div class="seg" id="spkSeg" role="radiogroup" aria-label="Who is speaking">
+        <button type="button" class="on" data-spk="auto" title="Alt+A to cycle">Auto</button>
+        <button type="button" data-spk="customer">Customer</button>
+        <button type="button" data-spk="agent">Agent (me)</button>
+      </div>
+      <label class="ignore"><input type="checkbox" id="ignoreAgent" checked> Ignore my voice for capture</label>
+    </div>
     <div class="capbar" id="capbar" aria-hidden="true">
-      <span id="capFinal"></span><span id="capInterim"></span><span class="caret"></span>
+      <span class="capwho" id="capWho"></span><span id="capFinal"></span><span id="capInterim"></span><span class="caret"></span>
     </div>
     <form class="manual" id="manualForm" autocomplete="off">
       <input id="manualInput" type="text" placeholder="No mic? Type a line to simulate speech…" aria-label="Simulate a spoken line">
@@ -72,11 +83,19 @@
   <aside class="side">
     <section class="panel info" aria-label="Captured information">
       <div class="panel-head"><h2>Captured info</h2><span class="hint">auto-filled · click to edit</span></div>
+      <div class="checklist" id="checklist" aria-label="Call checklist"></div>
 
       <label class="field">
         <span class="label">Customer name <em class="tag" id="nameTag"></em></span>
         <input id="nameInput" type="text" placeholder="Waiting for “my name is …”" autocomplete="off">
       </label>
+
+      <div class="row2">
+        <label class="field"><span class="label">Phone <em class="tag" id="phoneTag"></em></span>
+          <input id="phoneInput" type="text" inputmode="tel" placeholder="(555) 123-4567" autocomplete="off"></label>
+        <label class="field"><span class="label">ZIP <em class="tag" id="zipTag"></em></span>
+          <input id="zipInput" type="text" inputmode="numeric" maxlength="5" placeholder="12345" autocomplete="off"></label>
+      </div>
 
       <div class="field">
         <span class="label">Company</span>
@@ -125,6 +144,7 @@
       <div class="opts">
         <label><input type="checkbox" id="autoSecure"> Auto-secure when complete</label>
         <label><input type="checkbox" id="smartStart" checked> Smart start (no “card” keyword needed)</label>
+        <label><input type="checkbox" id="autoWipe" checked> Auto-wipe card after 10 min idle</label>
       </div>
       <p class="note">Card data lives only in this tab’s memory — nothing is saved or sent anywhere. “Secure” masks it on screen, in the card canvas and in the transcript.</p>
     </section>
@@ -142,9 +162,24 @@
 </section>
 
 <footer class="foot">
-  <span>Speech runs in your browser · nothing is stored or uploaded.</span>
+  <span>Speech runs in your browser · card data is never saved · <kbd>Alt</kbd>+<kbd>M</kbd> mic · <kbd>S</kbd> secure · <kbd>A</kbd> speaker · <kbd>L</kbd> listen for card · <kbd>E</kbd> end call</span>
   <button class="linkbtn" id="demoBtn" type="button">Run sample call (test)</button>
 </footer>
+
+<dialog id="endDlg">
+  <form method="dialog" class="dlg">
+    <h3>Call summary</h3>
+    <pre id="sumText"></pre>
+    <p class="note">Card number, expiry and CVV are never included — only network and last 4 digits.</p>
+    <div class="dlg-actions">
+      <button class="btn" id="sumCopy" type="button">Copy summary</button>
+      <button class="btn" id="sumJson" type="button">Download JSON</button>
+      <button class="btn ghost" value="cancel">Keep working</button>
+      <button class="btn primary" id="sumWipe" type="button">Finish &amp; wipe everything</button>
+    </div>
+  </form>
+</dialog>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="providers.js"></script>
 <script src="app.js"></script>

@@ -41,7 +41,8 @@ const SPOKEN_BRANDS = [
 
 /* ───────────────────────── state ───────────────────────── */
 const S = {
-  listening:false, demo:false,
+  listening:false, demo:false, speaker:'auto', callStart:0, awaitName:0,
+  phone:'', zip:'', phoneManual:false, zipManual:false,
   name:'', nameManual:false,
   companies:[],            // [{id|null, name, color}]
   services:new Set(),
@@ -176,6 +177,12 @@ function extractEntities(text, final){
     const n = findName(text);
     if (n && (!S.name || !n.weak)){ if (S.name !== n.name){ S.name = n.name; changed = true; } }
   }
+  if (final && !S.nameManual && !S.name && S.awaitName > Date.now() && !findName(text) && !allMatches(text).length){
+    const w = text.replace(/[.,!?]/g,'').trim().split(/\s+/).filter(x => !/^(it's|its|yes|yeah|sure|um|uh|okay|ok|hi|hello|hey|so|and|the|my|is|this)$/i.test(x));
+    if (w.length>=1 && w.length<=3 && w.every(x => /^[A-Za-z][A-Za-z'-]+$/.test(x) && !STOP.has(x.toLowerCase()))){
+      S.name = cap(w.join(' ').toLowerCase()); S.awaitName = 0; changed = true;
+    }
+  }
   if (final){
     const h = text.match(HOLDER_RE);
     if (h && !S.card.holder){ S.card.holder = cap(h.slice(1).filter(Boolean).filter(w=>!STOP.has(w.toLowerCase())).join(' ').toLowerCase()); changed = true; }
@@ -188,7 +195,13 @@ const CARD_WORDS = /\b(card|credit|debit|visa|master ?card|amex|american express
 const NON_CARD   = /\b(phone|call ?back|zip|postal|account|address|street|social|ssn|apartment|apt|order)\b/i;
 const EXP_WORDS  = /\b(expir\w*|exp)\b/gi;
 const CVV_WORDS  = /\b(cvv|cvc|security code|verification (?:code|number))\b/gi;
+const PHONE_WORDS = /\b(phone(?: number)?|call me at|reach me at|call ?back number|cell(?: number)?|mobile number|contact number)\b/gi;
+const ZIP_WORDS  = /\b(zip(?: ?code)?|postal code)\b/gi;
+const CORRECTION = /\b(no wait|wait no|sorry|start over|start again|let me start|that'?s wrong|wrong number|scratch that|correction|hold on)\b/i;
+const NAME_ASK   = /\b(your (?:full |first |last )?name|who am i (?:speaking|talking)|may i (?:ask )?(?:who|your name))\b/i;
+const AGENT_RE   = /\b(thank(?:s| you) for (?:calling|contacting|choosing)|how (?:can|may) i (?:help|assist)|(?:can|may|could) i (?:please )?(?:get|have|grab|take)|can you (?:please )?(?:confirm|verify|spell|read|give)|let me (?:pull|check|verify|look|see|get|go ahead|set|confirm|transfer|put)|i can (?:help|set|see|get|offer|do|go)|i(?:'ll| will) (?:go ahead|get|set|send|process|be|just)|to (?:confirm|verify)|for (?:security|verification)|is that (?:correct|right)|did i get that|have a (?:great|good|wonderful)|anything else|one moment|bear with me|what(?:'s| is) (?:your|the) |which (?:card|service|package|plan)|would you like|are you (?:looking|interested|still)|our (?:plans?|packages?|offers?)|per month|promotion|what card|read that back)\b/i;
 const validPrefix = d => digitBrand(d) !== 'none';
+const fmtPhone = d => { if (d.length===11 && d[0]==='1') d = d.slice(1); return d.length===10 ? `(${d.slice(0,3)}) ${d.slice(3,6)}-${d.slice(6)}` : null; };
 
 function ownerRuns(text){
   // assign each digit run to 'exp' | 'cvv' | null (card number) by the nearest preceding keyword
@@ -196,6 +209,8 @@ function ownerRuns(text){
   let m;
   EXP_WORDS.lastIndex = 0; while((m = EXP_WORDS.exec(text))) marks.push({i:m.index+m[0].length,t:'exp'});
   CVV_WORDS.lastIndex = 0; while((m = CVV_WORDS.exec(text))) marks.push({i:m.index+m[0].length,t:'cvv'});
+  PHONE_WORDS.lastIndex = 0; while((m = PHONE_WORDS.exec(text))) marks.push({i:m.index+m[0].length,t:'phone'});
+  ZIP_WORDS.lastIndex = 0; while((m = ZIP_WORDS.exec(text))) marks.push({i:m.index+m[0].length,t:'zip'});
   marks.sort((a,b) => a.i-b.i);
   const runs = digitRuns(text);
   runs.forEach(r => { r.owner = null; marks.forEach(k => { if (k.i <= r.start) r.owner = k.t; }); });
@@ -213,6 +228,9 @@ function extractCard(text, final){
   const lower = text.toLowerCase();
   if (CARD_WORDS.test(lower)) c.armedUntil = now + 60000;
   if (final && !c.manual) for (const [k,re] of SPOKEN_BRANDS) if (re.test(text)){ c.spoken = k; c.changeAt = performance.now(); break; }
+  if (final && !c.manual && CORRECTION.test(lower) && c.digits && c.digits.length < expectedLen(c.digits)){
+    setCardDigits(''); c.active = true; c.lastDigitAt = now; c.armedUntil = now + 60000; toast('Card digits cleared — listening again');
+  }
   const { runs, lastMark } = ownerRuns(text);
   const segmentOnlyDigits = runs.length===1 && text.replace(/[^A-Za-z0-9]/g,'').length <= runs[0].digits.length+6;
   let preview = '';
@@ -229,6 +247,21 @@ function extractCard(text, final){
     if (owner==='cvv'){
       if (!final) return;
       if (r.digits.length>=3 && r.digits.length<=4){ c.cvv = r.digits; c.pending = null; renderCard(); }
+      return;
+    }
+    if (owner==='phone'){
+      if (!final) return; const ph = fmtPhone(r.digits);
+      if (ph && !S.phoneManual){ S.phone = ph; c.pending = null; renderInfo(); }
+      return;
+    }
+    if (owner==='zip'){
+      if (!final) return;
+      if (r.digits.length>=5 && !S.zipManual){ S.zip = r.digits.slice(0,5); c.pending = null; renderInfo(); }
+      return;
+    }
+    // a bare 10-digit run with no card context is a phone number, not a card
+    if (!owner && !(now < c.armedUntil || c.active) && /^1?\d{10}$/.test(r.digits) && r.digits.length <= 11){
+      if (final && !S.phoneManual && !S.phone){ S.phone = fmtPhone(r.digits); renderInfo(); }
       return;
     }
     // card number run
@@ -283,37 +316,71 @@ function lineHtml(text, hasCard){
 }
 function renderFeed(stick=true){
   const feed = $('feed');
-  const rows = S.lines.map(l => `<div class="line"><time>${hhmmss(l.t)}</time><p>${lineHtml(l.text, l.card)}</p></div>`).join('');
+  const rows = S.lines.map(l => `<div class="line ${l.who||'customer'}"><time>${hhmmss(l.t)}</time><p><span class="who ${l.who||'customer'}">${l.who==='agent'?'Agent':'Customer'}</span>${lineHtml(l.text, l.card)}</p></div>`).join('');
   feed.innerHTML = rows || $('empty').outerHTML;
   if (stick) feed.scrollTop = feed.scrollHeight;
 }
-function addLine(text){
+function addLine(text, who){
   const hasCard = ownerRuns(text).runs.some(r => r.digits.length>=2);
-  S.lines.push({ t:new Date(), text, card:hasCard });
-  renderFeed();
+  S.lines.push({ t:new Date(), text, card:hasCard, who });
+  if (!S.callStart) S.callStart = Date.now();
+  renderFeed(); persist();
 }
 
-function setCaption(finalText, interim){
+function setCaption(finalText, interim, who){
+  $('capWho').textContent = (finalText || interim) && who ? (who === 'agent' ? 'Agent' : 'Customer') : '';
   $('capFinal').textContent = finalText || '';
   $('capInterim').textContent = interim || '';
 }
 let capTimer = 0;
-function showInterim(t){ clearTimeout(capTimer); setCaption('', t); }
-function showFinal(t){
-  setCaption(t, ''); clearTimeout(capTimer);
+function showInterim(t, who){ clearTimeout(capTimer); setCaption('', t, who); }
+function showFinal(t, who){
+  setCaption(t, '', who); clearTimeout(capTimer);
   capTimer = setTimeout(() => setCaption('', ''), 5000);
 }
 
-function onInterim(text){
+/* who is talking?  Auto = script heuristics (agent phrases); otherwise the manual toggle */
+function classify(text){ return S.speaker !== 'auto' ? S.speaker : (AGENT_RE.test(text) ? 'agent' : 'customer'); }
+const ignoreAgent = () => $('ignoreAgent').checked;
+
+/* drop echoes / replayed finals so the same sentence is never captioned twice */
+const recent = [];
+function isDuplicate(text){
+  const n = text.toLowerCase().replace(/[^a-z0-9 ]/g,'').replace(/\s+/g,' ').trim(), now = Date.now();
+  while (recent.length && now - recent[0].t > 10000) recent.shift();
+  const digitish = digitRuns(text).some(r => r.digits.length >= 3);
+  const win = digitish ? 1500 : 8000;
+  const dup = recent.some(p => now - p.t < win && (p.n === n ||
+    (!digitish && n.length > 12 && (p.n.includes(n) || n.includes(p.n)) && Math.min(p.n.length,n.length)/Math.max(p.n.length,n.length) > .8)));
+  if (!dup) recent.push({ n, t:now }); else S.dupes = (S.dupes||0) + 1;
+  return dup;
+}
+
+/* the agent's own lines never fill fields — they only tell us what the customer will say next */
+function armFromAgent(text){
+  const c = S.card, now = Date.now();
+  if (CARD_WORDS.test(text)) c.armedUntil = now + 60000;
+  const { lastMark } = ownerRuns(text);
+  if (lastMark){ c.pending = lastMark.t; c.pendingUntil = now + 20000; }
+  if (NAME_ASK.test(text)) S.awaitName = now + 15000;
+  renderCard();
+}
+
+function onInterim(text, who){
   text = text.trim(); if (!text) return;
-  showInterim(text);
+  who = who || classify(text);
+  showInterim(text, who);
+  if (who === 'agent' && ignoreAgent()) return;
   extractEntities(text, false);
   extractCard(text, false);
 }
-function onFinal(text){
+function onFinal(text, who){
   text = text.trim(); if (!text) return;
-  showFinal(text);
-  addLine(text);
+  if (isDuplicate(text)) return;
+  who = who || classify(text);
+  showFinal(text, who);
+  addLine(text, who);
+  if (who === 'agent' && ignoreAgent()){ armFromAgent(text); return; }
   extractEntities(text, true);
   extractCard(text, true);
 }
@@ -324,6 +391,11 @@ function renderInfo(){
   if (document.activeElement !== ni) ni.value = S.name;
   $('nameTag').textContent = S.name ? (S.nameManual ? 'edited' : 'auto') : '';
   $('nameTag').className = 'tag ' + (S.nameManual ? 'manual' : 'auto');
+  for (const [k,el,tag] of [['phone',$('phoneInput'),$('phoneTag')],['zip',$('zipInput'),$('zipTag')]]){
+    if (document.activeElement !== el) el.value = S[k];
+    tag.textContent = S[k] ? (S[k+'Manual'] ? 'edited' : 'auto') : ''; tag.className = 'tag ' + (S[k+'Manual'] ? 'manual' : 'auto');
+  }
+  renderChecklist(); persist();
 
   $('companyChips').innerHTML = S.companies.map((c,i) =>
     `<span class="chip on" style="--c:${c.color}"><i></i>${esc(c.name)}<button data-rm="${i}" aria-label="Remove ${esc(c.name)}">✕</button></span>`).join('');
@@ -370,6 +442,8 @@ function renderCard(){
   sb.textContent = c.secured ? '👁 Reveal' : '🔒 Secure ****';
   sb.classList.toggle('on', c.secured);
   $('listenBtn').classList.toggle('armed', c.active || Date.now() < c.armedUntil && !tot);
+  const sig = c.digits + c.exp + c.cvv + c.secured; if (sig !== c._sig){ c._sig = sig; c.touchAt = Date.now(); }
+  renderChecklist();
   if (c.secured) renderFeed(false);
   dirty = true;
 }
@@ -533,7 +607,7 @@ $('serviceChips').addEventListener('keydown', e => { if (e.key==='Enter' || e.ke
 
 /* ───────────────────────── speech recognition ───────────────────────── */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, wantListening = false, mic = null;
+let rec = null, wantListening = false, mic = null, failCount = 0;
 
 function setStatus(txt, cls=''){ $('statusText').textContent = txt; $('status').className = 'status ' + cls; }
 function banner(msg){ const b = $('banner'); b.hidden = !msg; b.textContent = msg || ''; }
@@ -555,7 +629,15 @@ function buildRec(){
     else if (ev.error === 'network') banner('Speech service unreachable (network). Check your connection.');
     else banner('Speech error: ' + ev.error);
   };
-  r.onend = () => { if (wantListening){ try { r.lang = $('lang').value; r.start(); } catch(_){ setTimeout(() => wantListening && buildAndStart(), 400); } } else uiIdle(); };
+  r.onstart = () => { r._t0 = Date.now(); };
+  r.onend = () => {
+    if (!wantListening){ uiIdle(); return; }
+    const lived = Date.now() - (r._t0 || 0);
+    failCount = lived < 1500 ? Math.min(failCount + 1, 5) : 0;
+    const delay = failCount ? Math.min(300 * 2 ** failCount, 5000) : 60;
+    if (failCount >= 2) setStatus('Reconnecting…', 'live');
+    setTimeout(() => { if (!wantListening) return; setStatus('Listening', 'live'); buildAndStart(); }, delay);
+  };
   return r;
 }
 function buildAndStart(){ rec = buildRec(); try { rec.start(); } catch(e){ banner('Could not start recognition: ' + e.message); } }
@@ -589,9 +671,9 @@ function drawMeter(level){
 drawMeter(0);
 async function startMeter(){
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:false, noiseSuppression:false } });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } });
     const ac = new (window.AudioContext || window.webkitAudioContext)();
-    const an = ac.createAnalyser(); an.fftSize = 512; ac.createMediaStreamSource(stream).connect(an);
+    const an = ac.createAnalyser(); an.fftSize = 512; ac.createMediaStreamSource(stream).connect(an); // analyser only — never connected to the speakers, so your voice is never played back
     const buf = new Uint8Array(an.fftSize); let raf = 0;
     const tick = () => { an.getByteTimeDomainData(buf); let s=0; for (const v of buf) s += (v-128)*(v-128); drawMeter(Math.min(1, Math.sqrt(s/buf.length)/40)); raf = requestAnimationFrame(tick); };
     tick(); mic = { stream, ac, stop(){ cancelAnimationFrame(raf); stream.getTracks().forEach(t=>t.stop()); ac.close(); } };
@@ -631,15 +713,118 @@ $('demoBtn').onclick = runDemo;
 /* ───────────────────────── misc buttons ───────────────────────── */
 function wipeAll(){
   S.lines = []; S.name=''; S.nameManual=false; S.companies=[]; S.services=new Set();
+  S.phone=''; S.zip=''; S.phoneManual=S.zipManual=false; S.awaitName=0; S.callStart=0; recent.length=0;
   wipe(); renderInfo(); renderFeed(); setCaption('','');
 }
 $('clearBtn').onclick = wipeAll;
+const maskedText = text => { let out = '', pos = 0; ownerRuns(text).runs.forEach(r => { if (r.digits.length >= 2){ out += text.slice(pos, r.start) + '••••'; pos = r.end; } }); return out + text.slice(pos); };
+const download = (name, blob) => { const u = URL.createObjectURL(blob), l = document.createElement('a'); l.href = u; l.download = name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); };
 $('dlBtn').onclick = () => {
-  const txt = S.lines.map(l => `[${hhmmss(l.t)}] ` + (l.card && S.card.secured ? l.text.replace(/\S*\d\S*/g,'****') : l.text)).join('\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([txt], {type:'text/plain'}));
-  a.download = 'transcript.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  const txt = S.lines.map(l => `[${hhmmss(l.t)}] ${l.who==='agent'?'AGENT':'CUSTOMER'}: ` + (l.card ? maskedText(l.text) : l.text)).join('\n');
+  download('transcript.txt', new Blob([txt], {type:'text/plain'}));   // card digits are always masked in exports
 };
+
+/* ───────────────────────── toast · timer · checklist ───────────────────────── */
+let toastT = 0;
+function toast(msg){ const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 2800); }
+const pad = n => String(n).padStart(2,'0');
+setInterval(() => {
+  const s = S.callStart ? Math.floor((Date.now() - S.callStart) / 1000) : 0;
+  $('timer').textContent = (s >= 3600 ? pad(Math.floor(s/3600)) + ':' : '') + pad(Math.floor(s/60) % 60) + ':' + pad(s % 60);
+}, 1000);
+
+function renderChecklist(){
+  const c = S.card, done = c.digits.length >= expectedLen(c.digits);
+  const items = [['Name', !!S.name], ['Provider', S.companies.length > 0], ['Service', S.services.size > 0], ['Phone', !!S.phone],
+                 ['Card', done], ['Secured', c.secured && done]];
+  $('checklist').innerHTML = items.map(([l,ok]) => `<span class="ck ${ok?'done':''}">${l}</span>`).join('');
+}
+
+/* ───────────────────────── speaker control ───────────────────────── */
+function setSpeaker(v){
+  S.speaker = v;
+  document.querySelectorAll('#spkSeg button').forEach(b => b.classList.toggle('on', b.dataset.spk === v));
+  persist();
+}
+$('spkSeg').addEventListener('click', e => { const b = e.target.closest('[data-spk]'); if (b) setSpeaker(b.dataset.spk); });
+
+/* ───────────────────────── phone / zip editing ───────────────────────── */
+$('phoneInput').addEventListener('input', e => { S.phone = e.target.value; S.phoneManual = !!S.phone; renderChecklist(); persist(); });
+$('zipInput').addEventListener('input', e => { e.target.value = S.zip = e.target.value.replace(/\D/g,'').slice(0,5); S.zipManual = !!S.zip; persist(); });
+['phoneInput','zipInput'].forEach(id => $(id).addEventListener('blur', renderInfo));
+
+/* ───────────────────────── summary / end call ───────────────────────── */
+function summaryData(){
+  const c = S.card, bk = brandOf(c.digits), full = c.digits.length >= expectedLen(c.digits);
+  return {
+    customer: S.name || null,
+    providers: S.companies.map(x => x.name),
+    services: SERVICES.filter(s => S.services.has(s.id)).map(s => s.label),
+    phone: S.phone || null, zip: S.zip || null,
+    card: c.digits ? { network: BRAND[bk].label, last4: c.digits.slice(-4), complete: full, luhnValid: full ? luhn(c.digits) : null,
+                       expiryCaptured: !!c.exp, cvvCaptured: !!c.cvv, secured: c.secured } : null,
+    durationSeconds: S.callStart ? Math.round((Date.now() - S.callStart) / 1000) : 0,
+    transcript: S.lines.map(l => ({ time: hhmmss(l.t), speaker: l.who || 'customer', text: l.card ? maskedText(l.text) : l.text })),
+  };
+}
+function summaryText(){
+  const d = summaryData(), m = Math.floor(d.durationSeconds/60);
+  return [
+    `Customer : ${d.customer || '—'}`,
+    `Provider : ${d.providers.join(', ') || '—'}`,
+    `Services : ${d.services.join(', ') || '—'}`,
+    `Phone    : ${d.phone || '—'}    ZIP: ${d.zip || '—'}`,
+    `Card     : ${d.card ? `${d.card.network} •••• ${d.card.last4}  ${d.card.complete ? (d.card.luhnValid ? '(valid)' : '(check digits)') : '(incomplete)'}  expiry ${d.card.expiryCaptured?'✓':'✗'}  cvv ${d.card.cvvCaptured?'✓':'✗'}` : '—'}`,
+    `Duration : ${m}m ${d.durationSeconds % 60}s`,
+  ].join('\n');
+}
+function endCall(){
+  if (wantListening) stopMic();
+  if (S.demo){ demoToken++; S.demo = false; }
+  $('sumText').textContent = summaryText();
+  const dlg = $('endDlg'); dlg.showModal ? dlg.showModal() : dlg.setAttribute('open','');
+}
+$('endBtn').onclick = endCall;
+$('sumCopy').onclick = async () => { try { await navigator.clipboard.writeText(summaryText()); toast('Summary copied'); } catch(_){ toast('Copy failed — select the text manually'); } };
+$('sumJson').onclick = () => download('call-summary.json', new Blob([JSON.stringify(summaryData(), null, 2)], {type:'application/json'}));
+$('sumWipe').onclick = () => { wipeAll(); try { localStorage.removeItem(SESSION_KEY); } catch(_){} $('endDlg').close(); toast('Call finished — all data wiped'); };
+
+/* ───────────────────────── session restore (never includes card data) ───────────────────────── */
+const SESSION_KEY = 'lc.session.v1'; let saveT = 0, restoring = true;
+function persist(){
+  if (restoring) return;
+  clearTimeout(saveT);
+  saveT = setTimeout(() => { try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({
+      name:S.name, nameManual:S.nameManual, phone:S.phone, zip:S.zip, phoneManual:S.phoneManual, zipManual:S.zipManual,
+      companies:S.companies, services:[...S.services], callStart:S.callStart, speaker:S.speaker,
+      lines:S.lines.slice(-300).map(l => ({ t:+l.t, who:l.who, text: l.card ? maskedText(l.text) : l.text })),
+    })); } catch(_){} }, 400);
+}
+function restore(){
+  try {
+    const j = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); if (!j) return;
+    Object.assign(S, { name:j.name||'', nameManual:!!j.nameManual, phone:j.phone||'', zip:j.zip||'', phoneManual:!!j.phoneManual, zipManual:!!j.zipManual,
+      companies:j.companies||[], services:new Set(j.services||[]), callStart:j.callStart||0 });
+    S.lines = (j.lines||[]).map(l => ({ t:new Date(l.t), who:l.who, text:l.text, card:false }));
+    setSpeaker(j.speaker || 'auto');
+    if (S.lines.length || S.name) toast('Restored your previous session (card data is never saved)');
+  } catch(_){}
+}
+
+/* ───────────────────────── card idle auto-wipe ───────────────────────── */
+setInterval(() => {
+  const c = S.card;
+  if ($('autoWipe').checked && (c.digits || c.exp || c.cvv) && c.touchAt && Date.now() - c.touchAt > 600000){ wipe(); toast('Card details auto-wiped after 10 minutes idle'); }
+}, 20000);
+
+/* ───────────────────────── keyboard shortcuts (Alt+…) ───────────────────────── */
+document.addEventListener('keydown', e => {
+  if (!e.altKey || e.ctrlKey || e.metaKey) return;
+  const act = { KeyM: () => $('micBtn').click(), KeyS: () => $('secureBtn').click(), KeyL: () => $('listenBtn').click(), KeyE: endCall,
+    KeyA: () => { const o = ['auto','customer','agent']; setSpeaker(o[(o.indexOf(S.speaker)+1) % 3]); toast('Speaker: ' + S.speaker); } }[e.code];
+  if (act){ e.preventDefault(); act(); }
+});
 
 /* ───────────────────────── provider directory ───────────────────────── */
 const SVC_LABEL = {tv:'TV',internet:'Internet',phone:'Phone',mobile:'Mobile',streaming:'Streaming',security:'Security'};
@@ -671,6 +856,7 @@ $('dirGrid').addEventListener('click', e => {
 /* test hook */
 window.LiveCaptions = { onInterim, onFinal, state:S, secure, wipe };
 
+restore(); restoring = false;
 renderInfo(); renderCard(); renderFeed();
 if (!SR) banner('Live speech needs Chrome or Edge. You can still try the Demo call or type lines in the box below the transcript.');
 })();
