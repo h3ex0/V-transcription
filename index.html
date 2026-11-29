@@ -97,9 +97,10 @@
       </div>
 
       <div class="cardwrap"><canvas id="cardCanvas" width="380" height="236"></canvas></div>
+      <div class="brands" id="brandStrip" aria-label="Detected card network"></div>
 
       <label class="field">
-        <span class="label">Card number <em class="tag" id="cardTag"></em></span>
+        <span class="label">Card number <em class="tag" id="cardTag"></em><em class="tag brand" id="brandTag"></em></span>
         <div class="numrow">
           <input id="cardNumber" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Spoken digits appear here">
           <span class="luhn" id="luhn"></span>

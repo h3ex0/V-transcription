@@ -25,14 +25,19 @@ const SERVICES = [
   { id:'security',  label:'Home security', color:'#facc15', re:/\b(security(?! (?:code|number))|alarm|camera)s?\b/gi },
 ];
 const BRAND = {
-  visa:{ name:'VISA',  len:[16], gaps:[4,8,12], g1:'#1d4ed8', g2:'#0ea5e9' },
-  mc:  { name:'MASTERCARD', len:[16], gaps:[4,8,12], g1:'#7c2d12', g2:'#f59e0b' },
-  amex:{ name:'AMEX',  len:[15], gaps:[4,10], g1:'#0f766e', g2:'#22d3ee' },
-  disc:{ name:'DISCOVER', len:[16], gaps:[4,8,12], g1:'#9a3412', g2:'#fb923c' },
-  diners:{ name:'DINERS', len:[14], gaps:[4,10], g1:'#334155', g2:'#64748b' },
-  jcb: { name:'JCB',   len:[16], gaps:[4,8,12], g1:'#14532d', g2:'#22c55e' },
-  none:{ name:'',      len:[16], gaps:[4,8,12], g1:'#312e81', g2:'#6d28d9' },
+  visa:  { name:'VISA',       label:'Visa',             len:[16], cvv:3, gaps:[4,8,12], g1:'#1d4ed8', g2:'#0ea5e9', pill:'#3b82f6' },
+  mc:    { name:'MASTERCARD', label:'Mastercard',       len:[16], cvv:3, gaps:[4,8,12], g1:'#27272a', g2:'#b45309', pill:'#f97316' },
+  amex:  { name:'AMEX',       label:'American Express', len:[15], cvv:4, gaps:[4,10],   g1:'#0f766e', g2:'#22d3ee', pill:'#14b8a6' },
+  disc:  { name:'DISCOVER',   label:'Discover',         len:[16], cvv:3, gaps:[4,8,12], g1:'#9a3412', g2:'#fb923c', pill:'#fb923c' },
+  diners:{ name:'DINERS',     label:'Diners Club',      len:[14], cvv:3, gaps:[4,10],   g1:'#334155', g2:'#64748b', pill:'#94a3b8' },
+  jcb:   { name:'JCB',        label:'JCB',              len:[16], cvv:3, gaps:[4,8,12], g1:'#14532d', g2:'#22c55e', pill:'#22c55e' },
+  union: { name:'UNIONPAY',   label:'UnionPay',         len:[16], cvv:3, gaps:[4,8,12], g1:'#7f1d1d', g2:'#0e7490', pill:'#ef4444' },
+  none:  { name:'',           label:'Card',             len:[16], cvv:3, gaps:[4,8,12], g1:'#312e81', g2:'#6d28d9', pill:'#6d28d9' },
 };
+const SPOKEN_BRANDS = [
+  ['visa', /\bvisa\b/i], ['mc', /\b(master ?card|mastercard)\b/i], ['amex', /\b(amex|american express)\b/i],
+  ['disc', /\bdiscover\b/i], ['diners', /\bdiners( club)?\b/i], ['jcb', /\bj\.? ?c\.? ?b\.?\b/i], ['union', /\bunion ?pay\b/i],
+];
 
 /* ───────────────────────── state ───────────────────────── */
 const S = {
@@ -42,7 +47,7 @@ const S = {
   services:new Set(),
   lines:[],                // {t, text, card}
   card:{ digits:'', preview:'', exp:'', cvv:'', holder:'', active:false, manual:false,
-         armedUntil:0, lastDigitAt:0, pending:null, pendingUntil:0, secured:false, changeAt:0 },
+         armedUntil:0, spoken:'', lastDigitAt:0, pending:null, pendingUntil:0, secured:false, changeAt:0 },
 };
 
 /* ───────────────────────── helpers ───────────────────────── */
@@ -93,15 +98,18 @@ function digitRuns(text){
 }
 
 /* ───────────────────────── card utils ───────────────────────── */
-function brandOf(d){
+function digitBrand(d){
   if (/^4/.test(d)) return 'visa';
-  if (/^(5[1-5]|2(2[2-9][1-9]|2[3-9]|[3-6]|7[01]|720))/.test(d)) return 'mc';
+  if (/^(5[1-5]|2(2[2-9][1-9]|2[3-6]|27[01]|2720))/.test(d)) return 'mc';
   if (/^3[47]/.test(d)) return 'amex';
-  if (/^(6011|65|64[4-9])/.test(d)) return 'disc';
-  if (/^(36|38|30[0-5])/.test(d)) return 'diners';
-  if (/^35/.test(d)) return 'jcb';
+  if (/^(6011|65|64[4-9]|622(12[6-9]|1[3-9]|[2-8]|9[01]|92[0-5]))/.test(d)) return 'disc';
+  if (/^62/.test(d)) return 'union';
+  if (/^(30[0-5]|36|38|39)/.test(d)) return 'diners';
+  if (/^35(2[89]|[3-8])/.test(d)) return 'jcb';
   return 'none';
 }
+// number prefix wins; before enough digits are known, fall back to a brand the customer said aloud
+function brandOf(d){ const b = digitBrand(d); return b !== 'none' ? b : (S.card.spoken || 'none'); }
 const expectedLen = d => BRAND[brandOf(d)].len[0];
 function luhn(d){
   let sum=0, alt=false;
@@ -180,7 +188,7 @@ const CARD_WORDS = /\b(card|credit|debit|visa|master ?card|amex|american express
 const NON_CARD   = /\b(phone|call ?back|zip|postal|account|address|street|social|ssn|apartment|apt|order)\b/i;
 const EXP_WORDS  = /\b(expir\w*|exp)\b/gi;
 const CVV_WORDS  = /\b(cvv|cvc|security code|verification (?:code|number))\b/gi;
-const validPrefix = d => brandOf(d) !== 'none';
+const validPrefix = d => digitBrand(d) !== 'none';
 
 function ownerRuns(text){
   // assign each digit run to 'exp' | 'cvv' | null (card number) by the nearest preceding keyword
@@ -204,6 +212,7 @@ function extractCard(text, final){
   if (c.secured && final && !c.active && c.digits.length >= expectedLen(c.digits)) return;
   const lower = text.toLowerCase();
   if (CARD_WORDS.test(lower)) c.armedUntil = now + 60000;
+  if (final && !c.manual) for (const [k,re] of SPOKEN_BRANDS) if (re.test(text)){ c.spoken = k; c.changeAt = performance.now(); break; }
   const { runs, lastMark } = ownerRuns(text);
   const segmentOnlyDigits = runs.length===1 && text.replace(/[^A-Za-z0-9]/g,'').length <= runs[0].digits.length+6;
   let preview = '';
@@ -339,14 +348,18 @@ function renderCard(){
   $('cardExp').readOnly = $('cardCvv').readOnly = c.secured;
 
   const exp = expectedLen(c.digits);
+  const bk = brandOf(c.digits + c.preview), bd = BRAND[bk];
+  document.querySelectorAll('.bpill').forEach(p => p.classList.toggle('on', p.dataset.b === bk));
+  $('brandTag').textContent = bk !== 'none' ? bd.label + (digitBrand(c.digits)==='none' ? ' · heard' : '') : '';
+  $('cardCvv').maxLength = bd.cvv; $('cardCvv').placeholder = '•'.repeat(bd.cvv);
   const luhnEl = $('luhn');
   if (tot >= exp){ const ok = luhn(c.digits); luhnEl.textContent = ok ? '✓ valid' : '✕ check'; luhnEl.className = 'luhn ' + (ok?'ok':'bad'); }
   else { luhnEl.textContent = tot ? `${tot}/${exp}` : ''; luhnEl.className = 'luhn'; }
 
   const pill = $('cardState'); let txt='Waiting', cls='pill';
   if (c.secured){ txt='Secured 🔒'; cls+=' sec'; }
-  else if (c.active || c.preview){ txt = `Listening · ${tot + c.preview.length}/${exp}`; cls+=' listen'; }
-  else if (tot >= exp){ txt = luhn(c.digits) ? 'Captured · valid' : 'Captured · check digits'; cls += luhn(c.digits) ? ' ok' : ' warn'; }
+  else if (c.active || c.preview){ txt = `${bk!=='none'?bd.label+' · ':''}Listening · ${tot + c.preview.length}/${exp}`; cls+=' listen'; }
+  else if (tot >= exp){ txt = (bk!=='none'?bd.label+' · ':'') + (luhn(c.digits) ? 'valid' : 'check digits'); cls += luhn(c.digits) ? ' ok' : ' warn'; }
   else if (tot){ txt = `Partial ${tot}/${exp}`; cls+=' warn'; }
   else if (Date.now() < c.armedUntil){ txt = 'Armed'; cls+=' warn'; }
   pill.textContent = txt; pill.className = cls;
@@ -360,6 +373,8 @@ function renderCard(){
   if (c.secured) renderFeed(false);
   dirty = true;
 }
+
+$('brandStrip').innerHTML = Object.entries(BRAND).filter(([k])=>k!=='none').map(([k,b]) => `<span class="bpill" data-b="${k}" style="--c:${b.pill}">${b.label}</span>`).join('');
 
 /* ───────────────────────── card canvas ───────────────────────── */
 const cv = $('cardCanvas'), cx = cv.getContext('2d');
@@ -401,6 +416,8 @@ function drawCard(t){
   if (b.name==='MASTERCARD'){
     cx.globalAlpha=.9; cx.fillStyle='#eb001b'; cx.beginPath(); cx.arc(322,50,17,0,7); cx.fill();
     cx.fillStyle='#f79e1b'; cx.beginPath(); cx.arc(342,50,17,0,7); cx.fill(); cx.globalAlpha=1;
+  } else if (b.name==='AMEX'){
+    rr(W-98,34,68,32,6); cx.fillStyle='#fff'; cx.fill(); cx.fillStyle='#0b6fb8'; cx.font='900 17px system-ui,sans-serif'; cx.textAlign='center'; cx.fillText('AMEX', W-64, 51); cx.textAlign='right';
   } else if (b.name){
     cx.font = b.name==='VISA' ? 'italic 800 28px system-ui,sans-serif' : '800 17px system-ui,sans-serif';
     cx.fillText(b.name, W-30, 50);
@@ -452,7 +469,7 @@ function secure(on){
 }
 function wipe(){
   const c = S.card;
-  Object.assign(c, { digits:'', preview:'', exp:'', cvv:'', holder:'', active:false, manual:false, armedUntil:0, pending:null, secured:false, changeAt:performance.now() });
+  Object.assign(c, { spoken:'', digits:'', preview:'', exp:'', cvv:'', holder:'', active:false, manual:false, armedUntil:0, pending:null, secured:false, changeAt:performance.now() });
   renderCard(); renderFeed(false);
 }
 $('secureBtn').onclick = () => secure(!S.card.secured);
