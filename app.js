@@ -314,10 +314,11 @@ function lineHtml(text, hasCard){
   }
   return out + esc(text.slice(pos));
 }
+const EMPTY_HTML = $('empty').outerHTML;   // captured once — #empty is replaced as soon as the first line arrives
 function renderFeed(stick=true){
   const feed = $('feed');
   const rows = S.lines.map((l,i) => `<div class="line ${l.who||'customer'}"><time>${hhmmss(l.t)}</time><p><button type="button" class="who ${l.who||'customer'}" data-flip="${i}" title="Wrong speaker? Click to switch">${l.who==='agent'?'Agent':'Customer'}</button>${lineHtml(l.text, l.card)}</p></div>`).join('');
-  feed.innerHTML = rows || $('empty').outerHTML;
+  feed.innerHTML = rows || EMPTY_HTML;
   if (stick) feed.scrollTop = feed.scrollHeight;
 }
 function addLine(text, who){
@@ -943,7 +944,12 @@ function endCall(){
 $('endBtn').onclick = endCall;
 $('sumCopy').onclick = async () => { try { await navigator.clipboard.writeText(summaryText()); toast('Summary copied'); } catch(_){ toast('Copy failed — select the text manually'); } };
 $('sumJson').onclick = () => download('call-summary.json', new Blob([JSON.stringify(summaryData(), null, 2)], {type:'application/json'}));
-$('sumWipe').onclick = () => { wipeAll(); try { localStorage.removeItem(SESSION_KEY); } catch(_){} $('endDlg').close(); toast('Call finished — all data wiped'); };
+$('sumWipe').onclick = () => {
+  if (wantListening) stopMic();
+  wipeAll(); clearTimeout(saveT);
+  try { localStorage.removeItem(SESSION_KEY); } catch(_){}
+  $('endDlg').close(); toast('Call finished — all data wiped');
+};
 
 /* ───────────────────────── session restore (never includes card data) ───────────────────────── */
 const SESSION_KEY = 'lc.session.v1'; let saveT = 0, restoring = true;
