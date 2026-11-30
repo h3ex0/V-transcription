@@ -449,22 +449,9 @@ function onInterim(text, who){
   extractEntities(text, false, who);
   extractCard(text, false);
 }
-/* speakers instead of headset: the mic's recogniser may already have captioned the customer's words as "Agent".
-   When the exact call-audio transcript arrives, take that line over (and keep the more accurate text). */
-function reclaimFromAgent(text){
-  const words = s => new Set(s.toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(Boolean));
-  const w = words(text); if (w.size < 3) return false;
-  for (let i = S.lines.length - 1; i >= 0 && i >= S.lines.length - 6; i--){
-    const l = S.lines[i];
-    if (l.who !== 'agent' || Date.now() - l.t.getTime() > 12000) continue;
-    const v = words(l.text); let hit = 0; w.forEach(x => v.has(x) && hit++);
-    if (hit / (w.size + v.size - hit) >= .65){ l.who = 'customer'; l.text = text; l.card = ownerRuns(text).runs.some(r => r.digits.length >= 2); renderFeed(); return true; }
-  }
-  return false;
-}
 function onFinal(text, who){
   text = text.trim(); if (!text) return;
-  if (who === 'customer' && S.dual && reclaimFromAgent(text)){ extractEntities(text, true, 'customer'); extractCard(text, true); return; }
+  if (who) leakCheck(text, who);
   if (isDuplicate(text)) return;
   who = who || classify(text);
   showFinal(text, who);
@@ -731,11 +718,13 @@ $('serviceChips').addEventListener('click', e => { const c = e.target.closest('[
 $('serviceChips').addEventListener('keydown', e => { if (e.key==='Enter' || e.key===' '){ const c = e.target.closest('[data-sv]'); if (c){ e.preventDefault(); toggleSv(c); } } });
 
 /* ───────────────────────── speech recognition ─────────────────────────
-   Two sources:
-   · AGENT    = your headset mic  → browser speech recognition (default mic)
-   · CUSTOMER = shared call audio (screen/tab share) → on-device Whisper (whisper-worker.js)
-   Each source has its own engine, so the labels are exact — no guessing. Whisper runs locally; call audio never leaves the computer. */
+   Two sources, both using the browser's built-in speech recognition — nothing is downloaded and no other service is contacted:
+   · AGENT    = your headset mic  (default mic)
+   · CUSTOMER = shared call audio (screen/tab share) → a second recogniser started on that audio track (Chrome/Edge 135+)
+   Each source has its own recogniser, so the labels are exact — no guessing. */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const chromeVer = (() => { const m = navigator.userAgent.match(/(?:Chrome|Edg)\/(\d+)/); return m ? +m[1] : 0; })();
+const TRACK_OK = !!SR && chromeVer >= 135;
 let wantListening = false, micStream = null, agentCh = null, custCh = null;
 
 function setStatus(txt, cls=''){ $('statusText').textContent = txt; $('status').className = 'status ' + cls; }
@@ -758,6 +747,7 @@ function buildRec(ch){
   };
   r.onerror = ev => {
     if (ev.error === 'no-speech' || ev.error === 'aborted') return;
+    if (ch.who === 'customer' && (ev.error === 'not-allowed' || ev.error === 'service-not-allowed' || ev.error === 'audio-capture')){ ch.dead = true; toast('Browser could not recognise the shared call audio (' + ev.error + ')'); return; }
     if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed'){ wantListening = false; banner('Microphone permission was blocked. Allow mic access in the browser address bar and try again.'); }
     else if (ev.error === 'network') banner('Speech service unreachable (network). Check your connection.');
     else banner(`Speech error (${ch.who}): ` + ev.error);
@@ -765,7 +755,8 @@ function buildRec(ch){
   r.onstart = () => { r._t0 = Date.now(); };
   r.onend = () => {
     if (!wantListening || ch.dead){ if (!wantListening && !(agentCh && agentCh.rec) ) uiIdle(); return; }
-        const lived = Date.now() - (r._t0 || 0);
+        if (ch.track && ch.track.readyState === 'ended'){ ch.dead = true; if (ch === custCh) disconnectCustomer(true); return; }
+    const lived = Date.now() - (r._t0 || 0);
     ch.fail = lived < 1500 ? Math.min(ch.fail + 1, 5) : 0;
     const delay = ch.fail ? Math.min(300 * 2 ** ch.fail, 5000) : 60;
     if (ch.fail >= 2) setStatus('Reconnecting…', 'live');
@@ -774,9 +765,9 @@ function buildRec(ch){
   return r;
 }
 function startChannel(ch){
-  if (ch.engine === 'whisper'){ startWhisperCapture(ch); return; }
   ch.rec = buildRec(ch);
-  try { ch.rec.start(); } catch(e){ banner('Could not start recognition: ' + e.message); }
+  try { ch.track ? ch.rec.start(ch.track) : ch.rec.start(); }   // customer: recognise the shared call-audio track; agent: default mic
+  catch(e){ banner('Could not start recognition: ' + e.message); }
 }
 
 function uiIdle(){ setStatus('Idle'); $('micLabel').textContent = 'Start captions'; $('micBtn').classList.remove('on'); }
@@ -796,7 +787,6 @@ async function startMic(){
 function stopMic(){
   wantListening = false;
   [agentCh, custCh].forEach(ch => { try { ch && ch.rec && ch.rec.stop(); } catch(_){} });
-  stopWhisperCapture();
   if (stopLevel.agent){ stopLevel.agent(); stopLevel.agent = null; }
   if (micStream){ micStream.getTracks().forEach(t => t.stop()); micStream = null; }
   agentCh = null; uiIdle(); setCaption('', '');
@@ -804,99 +794,26 @@ function stopMic(){
 $('micBtn').onclick = () => wantListening ? stopMic() : startMic();
 $('lang').onchange = () => { if (wantListening) [agentCh, custCh].forEach(ch => { try { ch && ch.rec && ch.rec.stop(); } catch(_){} }); };
 
-/* customer side = the call audio shared via screen/tab capture, transcribed on-device */
-const WHISPER = { worker:null, state:'idle', pct:0, queue:[], busy:false, cap:null, err:'' };
-function wState(state, extra){ WHISPER.state = state; if (state === 'loading') WHISPER.pct = extra || 0; if (state === 'error') WHISPER.err = extra || ''; sourceUi(); }
-function ensureWorker(){
-  if (WHISPER.worker) return;
-  let w;
-  try { w = new Worker('whisper-worker.js', { type:'module' }); }
-  catch(e){ wState('error', 'Module workers are not available here (open the page over https, not file://)'); return; }
-  WHISPER.worker = w;
-  w.onmessage = ({ data }) => {
-    if (data.type === 'progress') wState('loading', data.pct);
-    else if (data.type === 'ready'){ wState('ready'); pump(); }
-    else if (data.type === 'error'){ WHISPER.busy = false; wState('error', data.message); }
-    else if (data.type === 'result'){ WHISPER.busy = false; handleWhisperText(data.text); pump(); }
-  };
-  w.onerror = e => wState('error', e.message || 'worker failed to start');
-  const es = $('lang').value.startsWith('es');
-  w.postMessage({ type:'load', model: es ? 'Xenova/whisper-base' : 'Xenova/whisper-base.en' });
-  wState('loading', 0);
-}
-function pump(){
-  if (WHISPER.state !== 'ready' || WHISPER.busy || !WHISPER.queue.length) return;
-  const audio = WHISPER.queue.shift(); WHISPER.busy = true;
-  setCaption('', 'transcribing call audio…', 'customer');
-  WHISPER.worker.postMessage({ type:'transcribe', audio, language: $('lang').value.startsWith('es') ? 'spanish' : undefined }, [audio.buffer]);
-}
-const JUNK = /^\s*(\[.*\]|\(.*\)|\*.*\*|♪.*|thanks? for watching\.?|you\.?|\.+)\s*$/i;
-function handleWhisperText(text){
-  setCaption('', '');
-  text = (text || '').replace(/(\d),(?=\d)/g, '$1').trim();      // "4,111" → "4111"
-  if (!text || JUNK.test(text)) return;
-  onFinal(text, 'customer');
-}
-
-/* energy-based voice-activity detection → utterance segments (16 kHz mono) → worker queue */
-function startWhisperCapture(ch){
-  stopWhisperCapture(); ensureWorker();
-  const ac = new (window.AudioContext || window.webkitAudioContext)({ sampleRate:16000 });
-  const src = ac.createMediaStreamSource(new MediaStream(ch.stream.getAudioTracks()));
-  const sp = ac.createScriptProcessor(2048, 1, 1);
-  const mute = ac.createGain(); mute.gain.value = 0;            // keeps the node running but outputs silence — nothing is ever played
-  src.connect(sp); sp.connect(mute); mute.connect(ac.destination);
-  const FRAME = 2048 / ac.sampleRate;
-  let noise = .005, pre = [], seg = [], silent = 0, voicedFrames = 0, inSpeech = false;
-  const finish = () => {
-    const frames = seg, vf = voicedFrames; seg = []; inSpeech = false; silent = 0; voicedFrames = 0;
-    if (vf * FRAME < .35) return;                                // too short — a click or breath
-    const out = new Float32Array(frames.length * 2048); frames.forEach((f,i) => out.set(f, i*2048));
-    if (WHISPER.queue.length >= 6){ WHISPER.queue.shift(); toast('Call-audio transcription is falling behind — oldest segment skipped'); }
-    WHISPER.queue.push(out); pump();
-  };
-  sp.onaudioprocess = e => {
-    const f = new Float32Array(e.inputBuffer.getChannelData(0));
-    let s = 0; for (const v of f) s += v*v; const rms = Math.sqrt(s / f.length);
-    const voiced = rms > Math.max(.01, noise * 3);
-    if (!voiced) noise = noise * .95 + rms * .05;
-    if (!inSpeech){
-      pre.push(f); if (pre.length > 3) pre.shift();
-      if (voiced){ inSpeech = true; seg = pre; pre = []; silent = 0; voicedFrames = 1; }
-      return;
-    }
-    seg.push(f);
-    if (voiced){ silent = 0; voicedFrames++; } else silent++;
-    if (silent * FRAME >= .8 || seg.length * FRAME >= 18) finish();
-  };
-  WHISPER.cap = { ac, sp, src, mute };
-}
-function stopWhisperCapture(){
-  const c = WHISPER.cap; if (!c) return; WHISPER.cap = null;
-  try { c.sp.onaudioprocess = null; c.src.disconnect(); c.sp.disconnect(); c.mute.disconnect(); c.ac.close(); } catch(_){}
-  WHISPER.queue.length = 0;
-}
-
+/* customer side = the call audio shared via screen/tab capture */
 async function connectCustomer(){
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia){ banner('This browser cannot share screen/tab audio. Use Chrome or Edge on desktop.'); return; }
+  if (!TRACK_OK){ banner('Separating the customer needs Chrome or Edge 135 or newer — this browser cannot recognise a second audio source.'); return; }
   let stream;
   try { stream = await navigator.mediaDevices.getDisplayMedia({ video:true, audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false }, systemAudio:'include' }); }
   catch(_){ return; }  // user cancelled the share dialog
   const at = stream.getAudioTracks()[0];
   if (!at){ stream.getTracks().forEach(t => t.stop()); banner('No audio was shared. In the share dialog pick the call TAB (or “Entire screen”) and tick “Share tab audio” / “Share system audio”, then click Share.'); return; }
   banner('');
-  // keep the video track alive (stopping it can end the whole capture in some Chrome builds); it is never displayed
-  stream.getVideoTracks().forEach(t => { t.enabled = false; });
+  stream.getVideoTracks().forEach(t => { t.enabled = false; });   // never displayed; kept alive so the capture isn't ended
   at.onended = () => disconnectCustomer(true);
-  custCh = makeChannel('customer', at, stream, 'whisper'); S.dual = true;
+  custCh = makeChannel('customer', at, stream); S.dual = true; S.leak = 0;
   stopLevel.cust = startLevel(stream, $('meter2'));
-  ensureWorker();
   if (wantListening){ startChannel(custCh); liveStatus(); }
   sourceUi(); toast('Call audio connected — your mic = Agent, call audio = Customer');
 }
 function disconnectCustomer(lost){
   if (!custCh) return;
-  custCh.dead = true; stopWhisperCapture();
+  custCh.dead = true; try { custCh.rec && custCh.rec.stop(); } catch(_){}
   custCh.stream.getTracks().forEach(t => t.stop());
   if (stopLevel.cust){ stopLevel.cust(); stopLevel.cust = null; }
   custCh = null; S.dual = false; sourceUi();
@@ -907,15 +824,26 @@ function sourceUi(){
   document.body.classList.toggle('dual', S.dual);
   $('custBtn').textContent = S.dual ? '🎧 Call audio connected · disconnect' : '🎧 Share call audio';
   $('custBtn').classList.toggle('on', S.dual);
-  let note;
-  if (!S.dual) note = 'One mic: labels are guessed. Share the call tab/screen audio for exact Agent / Customer labels.';
-  else if (WHISPER.state === 'loading') note = `Loading on-device speech model… ${WHISPER.pct}% (first time only, ~80 MB)`;
-  else if (WHISPER.state === 'error') note = '⚠ Customer transcription failed: ' + WHISPER.err;
-  else if (WHISPER.state === 'ready') note = 'Mic = Agent · Call audio = Customer (exact, transcribed on this computer)';
-  else note = 'Starting…';
-  $('srcNote').textContent = note;
+  $('srcNote').textContent = S.dual ? 'Mic = Agent · Call audio = Customer (exact labels)'
+    : (TRACK_OK ? 'One mic: labels are guessed. Share the call tab/screen audio for exact Agent / Customer labels.' : 'One mic: labels are guessed (exact labels need Chrome/Edge 135+).');
 }
 $('custBtn').onclick = () => S.dual ? disconnectCustomer() : connectCustomer();
+
+/* if both sources keep producing the same sentence, the call audio is probably reaching your mic (speakers) or the browser ignored the shared track */
+const agentFinals = [];
+function leakCheck(text, who){
+  if (!S.dual) return;
+  const words = s => new Set(s.toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(Boolean)), now = Date.now();
+  while (agentFinals.length && now - agentFinals[0].t > 8000) agentFinals.shift();
+  const w = words(text); if (w.size < 4) return;
+  if (who === 'agent'){ agentFinals.push({ w, t:now, other:false }); }
+  if (who === 'customer'){ S.lastCust = (S.lastCust || []).filter(x => now - x.t < 8000); S.lastCust.push({ w, t:now }); }
+  (who === 'agent' ? (S.lastCust || []) : agentFinals).forEach(x => {
+    let hit = 0; w.forEach(t => x.w.has(t) && hit++);
+    if (hit / (w.size + x.w.size - hit) >= .8 && (S.leak = (S.leak || 0) + 1) === 2)
+      banner('Both sources are hearing the same speech. Use a headset so your mic does not pick up the call, or make sure the shared tab/screen has the call audio.');
+  });
+}
 
 /* level meters (visual only — analysers are never connected to the speakers, so nothing is ever played back) */
 const stopLevel = {};
@@ -1135,7 +1063,7 @@ $('dirGrid').addEventListener('click', e => {
 });
 
 /* test hook */
-window.LiveCaptions = { handleWhisperText: t => handleWhisperText(t), onInterim, onFinal, state:S, secure, wipe };
+window.LiveCaptions = { onInterim, onFinal, state:S, secure, wipe };
 
 restore(); restoring = false; sourceUi();
 renderInfo(); renderCard(); renderFeed();
