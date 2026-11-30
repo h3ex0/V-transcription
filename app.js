@@ -734,10 +734,22 @@ const liveStatus = () => setStatus(custCh && custCh.stream ? 'Listening · 2 sou
 function makeChannel(who, track, stream, engine){ return { who, track, stream, engine: engine || 'speech', rec:null, fail:0 }; }
 function forcedWho(ch){ return S.dual ? ch.who : undefined; }   // dual → exact label, else heuristic
 
+/* Chrome allows only ONE running speech recogniser per page — a second one aborts the first. So the customer recogniser
+   lives in its own hidden same-origin frame (ch.win) and the two never interrupt each other. */
+const diag = { agent:{ev:'-',results:0,errors:'',ends:0,sound:false}, customer:{ev:'-',results:0,errors:'',ends:0,sound:false} };
+function diagUi(){
+  const f = (n,d) => `${n}: ${d.sound ? 'sound ✓' : 'no sound yet'} · ${d.results} result${d.results===1?'':'s'}${d.errors ? ' · ' + d.errors : ''} · last: ${d.ev}`;
+  $('srcDiag').textContent = wantListening ? f('Agent mic', diag.agent) + (S.dual ? '   |   ' + f('Call audio', diag.customer) : '') : '';
+}
 function buildRec(ch){
-  const r = new SR();
+  const Ctor = (ch.win && (ch.win.SpeechRecognition || ch.win.webkitSpeechRecognition)) || SR;
+  const D = diag[ch.who];
+  const r = new Ctor();
   r.continuous = true; r.interimResults = true; r.maxAlternatives = 1; r.lang = $('lang').value;
+  r.onaudiostart = () => { D.ev = 'audio'; diagUi(); };
+  r.onsoundstart = () => { D.sound = true; D.ev = 'sound'; diagUi(); };
   r.onresult = ev => {
+    D.results++; D.ev = 'result'; diagUi();
     let interim = '';
     for (let i = ev.resultIndex; i < ev.results.length; i++){
       const res = ev.results[i], t = res[0].transcript;
@@ -746,6 +758,7 @@ function buildRec(ch){
     if (interim) onInterim(interim, forcedWho(ch));
   };
   r.onerror = ev => {
+    D.errors = 'err: ' + ev.error; D.ev = 'error'; diagUi();
     if (ev.error === 'no-speech' || ev.error === 'aborted') return;
     if (ch.who === 'customer' && (ev.error === 'not-allowed' || ev.error === 'service-not-allowed' || ev.error === 'audio-capture')){ ch.dead = true; toast('Browser could not recognise the shared call audio (' + ev.error + ')'); return; }
     if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed'){ wantListening = false; banner('Microphone permission was blocked. Allow mic access in the browser address bar and try again.'); }
@@ -754,6 +767,7 @@ function buildRec(ch){
   };
   r.onstart = () => { r._t0 = Date.now(); };
   r.onend = () => {
+    D.ends++; D.ev = 'ended'; diagUi();
     if (!wantListening || ch.dead){ if (!wantListening && !(agentCh && agentCh.rec) ) uiIdle(); return; }
         if (ch.track && ch.track.readyState === 'ended'){ ch.dead = true; if (ch === custCh) disconnectCustomer(true); return; }
     const lived = Date.now() - (r._t0 || 0);
@@ -806,7 +820,12 @@ async function connectCustomer(){
   banner('');
   stream.getVideoTracks().forEach(t => { t.enabled = false; });   // never displayed; kept alive so the capture isn't ended
   at.onended = () => disconnectCustomer(true);
-  custCh = makeChannel('customer', at, stream); S.dual = true; S.leak = 0;
+  const ifr = document.createElement('iframe');
+  ifr.srcdoc = '<!doctype html><title>call-audio</title>'; ifr.setAttribute('aria-hidden','true'); ifr.tabIndex = -1;
+  ifr.style.cssText = 'position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none';
+  await new Promise(res => { ifr.onload = res; document.body.appendChild(ifr); });
+  custCh = makeChannel('customer', at, stream); custCh.win = ifr.contentWindow; custCh.frame = ifr; S.dual = true; S.leak = 0;
+  Object.assign(diag.customer, {ev:'-',results:0,errors:'',ends:0,sound:false});
   stopLevel.cust = startLevel(stream, $('meter2'));
   if (wantListening){ startChannel(custCh); liveStatus(); }
   sourceUi(); toast('Call audio connected — your mic = Agent, call audio = Customer');
@@ -815,6 +834,7 @@ function disconnectCustomer(lost){
   if (!custCh) return;
   custCh.dead = true; try { custCh.rec && custCh.rec.stop(); } catch(_){}
   custCh.stream.getTracks().forEach(t => t.stop());
+  if (custCh.frame) custCh.frame.remove();
   if (stopLevel.cust){ stopLevel.cust(); stopLevel.cust = null; }
   custCh = null; S.dual = false; sourceUi();
   if (wantListening) liveStatus();
