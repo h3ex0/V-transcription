@@ -16,6 +16,19 @@ const COMPANIES = (window.PROVIDERS || []).map(p => {
   const re = new RegExp(body, p.cs ? 'g' : 'gi');
   return { id: p.name.toLowerCase().replace(/[^a-z0-9]+/g,'-'), name:p.name, color:p.color, re, cs:!!p.cs, p };
 });
+const CHANNELS = (window.CHANNELS || []).map(c => {
+  const up = x => x.charAt(0).toUpperCase() + x.slice(1);
+  const names = [c.name, ...(c.aka || [])].map(x => x.toLowerCase().replace(/[!+]$/,''))
+    .filter((x,i,arr) => x && arr.indexOf(x) === i).sort((a,b) => b.length - a.length)
+    .map(x => escRe(c.cs ? up(x) : x).replace(/\\ /g, '[\\s-]?').replace(/\s+/g, '[\\s-]?'));
+  const re = new RegExp('(?<![\\w&+])(?:' + names.join('|') + ')(?![\\w])', c.cs ? 'g' : 'gi');
+  return { name:c.name, cat:c.cat, re };
+});
+const CHAN_NUM = { zero:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,twenty:20 };
+const LOCAL_RE = /\b(local (?:channels?|stations?|networks?|news|programming|tv|broadcast(?:s|ers)?)|locals|over[- ]the[- ]air|antenna channels)\b/gi;
+const CHAN_N_RE = /\bchannels?\s+(\d{1,4}|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/gi;
+const CALLSIGN_RE = /\b([WK][A-Z]{2,3})(?:[- ]?(?:TV|DT|HD))?\b/g;
+const NOT_CALLSIGN = new Set(['WIFI','WTF','KFC','WWE','WWF','KIDS','WHAT','WITH','WILL','WELL','WHEN','WERE','KIND','KEEP','KNOW','WANT','WEEK','WORK','WANT','WAIT','WENT','WORD','KEPT','KNEW']);
 const SERVICES = [
   { id:'tv',        label:'TV',            color:'#a78bfa', re:/\b(tv|t\.v\.|television|cable|channels?|dvr|set[- ]top)\b/gi },
   { id:'internet',  label:'Internet',      color:'#22d3ee', re:/\b(internet|wi-?fi|broadband|router|modem|fiber|gig(?:abit)?)\b/gi },
@@ -43,6 +56,7 @@ const SPOKEN_BRANDS = [
 const S = {
   listening:false, demo:false, speaker:'auto', callStart:0, awaitName:0,
   phone:'', zip:'', phoneManual:false, zipManual:false,
+  names:[], first:'', last:'', nameWeak:false, channels:[], local:false,
   name:'', nameManual:false,
   companies:[],            // [{id|null, name, color}]
   services:new Set(),
@@ -138,49 +152,106 @@ const STOP = new Set(('calling looking trying having interested with from at a a
   'probably happy glad thinking hoping been getting paying one customer of is it how what who need want would like wanted can could ' +
   'please thanks thank you i im speaking calling today again back there then now having having doing trying using phone told sir mam ' +
   'speaking xfinity comcast directv spectrum charter verizon cox optimum dish frontier').split(/\s+/));
-const NAME_STRONG = [
-  /\b(?:my (?:full |first )?name(?: is|'s)|name(?: is|'s)|you(?:'re| are) speaking (?:with|to)|speaking with|call me)\s+([A-Za-z][A-Za-z'-]+)(?:\s+([A-Za-z][A-Za-z'-]+))?/i,
-];
-const NAME_WEAK = /\b(?:this is|i am|i'm|it's|its)\s+([A-Z][A-Za-z'-]+)(?:\s+([A-Z][A-Za-z'-]+))?/;
+const NM = "([A-Za-z][A-Za-z'-]+)(?:\\s+([A-Za-z][A-Za-z'-]+))?", NM_CAP = "([A-Z][a-z'-]+)(?:\\s+([A-Z][a-z'-]+))?";
+const RELS = 'wife|husband|spouse|partner|son|daughter|mother|mom|father|dad|brother|sister|roommate|friend|girlfriend|boyfriend|landlord|grandmother|grandfather|aunt|uncle|neighbor|boss|assistant|nephew|niece';
 const HOLDER_RE = /\bname on (?:the |my )?card(?: is|'s)?\s+([A-Za-z][A-Za-z'-]+)(?:\s+([A-Za-z][A-Za-z'-]+))?(?:\s+([A-Za-z][A-Za-z'-]+))?/i;
+['perfect','alright','welcome','please','maam','hello','hi','hey','morning','afternoon','evening','calling','great','okay','thanks','thank','sir','yes','yeah','sure','right','correct','absolutely','definitely','certainly','excellent','awesome','wonderful','fantastic','actually','basically','honestly','unfortunately','anyway','later','tomorrow','monday','tuesday','wednesday','thursday','friday','saturday','sunday','january','february','march','april','june','july','august','september','october','november','december','spanish','english','american','canadian','mexican','state','city','county']
+  .forEach(w => STOP.add(w));
+/* every pattern: g = index of the first-name capture group; role = label shown on the chip */
+const NAME_PATTERNS = [
+  { re:new RegExp("\\b(?:my (?:full |first |last )?name(?: is|'s)|name(?: is|'s)|you(?:'re| are) speaking (?:with|to)|speaking with|call me)\\s+"+NM, 'gi'), g:1, weak:false, role:(w)=>w==='agent'?'Agent':'Customer' },
+  { re:new RegExp("\\b(?:this is|i am|i'm|it's|its)\\s+"+NM_CAP, 'g'), g:1, weak:true, role:(w)=>w==='agent'?'Agent':'Customer' },
+  { re:new RegExp("\\b(?:first name(?: is)?)\\s+"+NM, 'gi'), g:1, weak:false, part:'first', role:(w)=>w==='agent'?'Agent':'Customer' },
+  { re:new RegExp("\\b(?:last name|surname)(?: is)?\\s+"+NM, 'gi'), g:1, weak:false, part:'last', role:(w)=>w==='agent'?'Agent':'Customer' },
+  { re:new RegExp("\\b[Mm]y ("+RELS+")(?:'s name)?(?: name)?(?: is| named|,)?\\s+"+NM_CAP, 'g'), g:2, weak:false, role:(w,m)=>cap(m[1]) },
+  { re:new RegExp("\\b(?:account (?:is )?(?:under|in the name of|holder is|belongs to)|under the name(?: of)?|in the name of|primary (?:account )?holder(?: is)?)\\s+"+NM_CAP, 'gi'), g:1, weak:false, role:()=>'Account holder', cs:true },
+  { re:new RegExp("\\bauthorized (?:user|person|contact|party)(?: is)?\\s+"+NM_CAP, 'gi'), g:1, weak:false, role:()=>'Authorized user', cs:true },
+  { re:new RegExp("\\b(?:[Hh]i|[Hh]ello|[Tt]hanks|[Tt]hank you|[Oo]kay|[Aa]lright|[Pp]erfect|[Gg]reat|[Ss]ure|[Gg]ood (?:morning|afternoon|evening)),?\\s+(?:(?:Mr|Mrs|Ms|Miss)\\.?\\s+)?"+NM_CAP, 'g'), g:1, weak:true, addressed:true, role:(w)=>w==='agent'?'Customer':'Agent' },
+  { re:new RegExp("\\b(?:Mr|Mrs|Ms|Miss)\\.?\\s+"+NM_CAP, 'g'), g:1, weak:true, addressed:true, role:(w)=>w==='agent'?'Customer':'Agent' },
+];
+const isEntityWord = w => [...COMPANIES, ...SERVICES, ...CHANNELS].some(c => { c.re.lastIndex = 0; const r = c.re.test(w); c.re.lastIndex = 0; return r; });
+function findNames(text, who){
+  const out = [], seen = new Set();
+  for (const P of NAME_PATTERNS){
+    P.re.lastIndex = 0; let m;
+    while ((m = P.re.exec(text))){
+      const w1 = m[P.g], w2 = m[P.g+1];
+      if (!w1 || STOP.has(w1.toLowerCase()) || isEntityWord(w1)) continue;
+      const parts = [w1]; if (w2 && !STOP.has(w2.toLowerCase()) && !isEntityWord(w2)) parts.push(w2);
+      const str = parts.join(' '), start = m.index + m[0].indexOf(w1);
+      const key = start + ':' + str.toLowerCase(); if (seen.has(key)) continue; seen.add(key);
+      out.push({ name: cap(str.toLowerCase()), start, end: start + str.length, weak: P.weak, part: P.part, role: P.role(who, m), addressed: !!P.addressed });
+    }
+  }
+  return out.sort((a,b) => a.start - b.start);
+}
+const findName = text => findNames(text, 'customer').find(n => !n.part && n.role === 'Customer' && !n.addressed) || null;
 
-function findName(text){
-  const pick = (m, weak) => {
-    if (!m) return null;
-    const parts = [m[1], m[2]].filter((w,i) => w && !STOP.has(w.toLowerCase()) && (i===0 || true));
-    if (!m[1] || STOP.has(m[1].toLowerCase())) return null;
-    const out = [m[1]];
-    if (m[2] && !STOP.has(m[2].toLowerCase())) out.push(m[2]);
-    const start = m.index + m[0].indexOf(m[1]);
-    const str = out.join(' ');
-    return { name: cap(str.toLowerCase()), start, end: start + str.length, weak };
-  };
-  for (const re of NAME_STRONG){ const r = pick(text.match(re), false); if (r) return r; }
-  return pick(text.match(NAME_WEAK), true);
+const nameKey = s => s.toLowerCase().split(/\s+/).filter(Boolean);
+const sameName = (a, b) => { const x = nameKey(a), y = nameKey(b), [sm, lg] = x.length <= y.length ? [x,y] : [y,x]; return sm.every(t => lg.includes(t)); };
+function addOther(role, name){
+  const i = S.names.findIndex(n => sameName(n.name, name));
+  if (i >= 0){ if (name.length > S.names[i].name.length){ S.names[i].name = name; return true; } return false; }
+  if (S.name && sameName(S.name, name) && role !== 'Agent') return false;
+  if (role === 'Agent' && S.names.some(n => n.role === 'Agent')) return false;     // one agent name is enough
+  S.names.push({ name, role }); if (S.names.length > 12) S.names.shift(); return true;
+}
+function addName(n){
+  if (n.part){                                       // "first name is X … last name is Y"
+    if (n.role !== 'Customer') return false;
+    S[n.part === 'first' ? 'first' : 'last'] = n.name;
+    const full = [S.first, S.last].filter(Boolean).join(' ');
+    if (!S.nameManual && full && S.name !== full){ S.name = full; S.nameWeak = false; return true; }
+    return false;
+  }
+  if (n.role === 'Customer'){
+    if (n.weak && n.addressed && S.name) return false;      // "Thanks, Maria" only matters when we have nobody yet
+    if (S.nameManual) return S.name && !sameName(S.name, n.name) && !n.weak ? addOther('Also on call', n.name) : false;
+    if (!S.name){ S.name = n.name; S.nameWeak = n.weak; return true; }
+    if (sameName(S.name, n.name)){
+      if (n.name.length > S.name.length){ S.name = n.name; S.nameWeak = S.nameWeak && n.weak; return true; }
+      if (!n.weak && S.nameWeak){ S.nameWeak = false; return true; }
+      return false;
+    }
+    if (S.nameWeak && !n.weak){ S.name = n.name; S.nameWeak = false; return true; }   // a stated name beats an inferred one
+    return n.weak ? false : addOther('Also on call', n.name);
+  }
+  if (n.weak && n.role === 'Agent' && S.names.some(x => x.role === 'Agent')) return false;
+  return addOther(n.role, n.name);
 }
 
 function allMatches(text){
   const ranges = [];
   COMPANIES.forEach(c => { c.re.lastIndex = 0; let m; while((m = c.re.exec(text))) ranges.push({s:m.index,e:m.index+m[0].length,cls:'co',ref:c}); });
   SERVICES.forEach(c => { c.re.lastIndex = 0; let m; while((m = c.re.exec(text))) ranges.push({s:m.index,e:m.index+m[0].length,cls:'sv',ref:c}); });
-  return ranges;
+  CHANNELS.forEach(c => { c.re.lastIndex = 0; let m; while((m = c.re.exec(text))) ranges.push({s:m.index,e:m.index+m[0].length,cls:'ch',ref:{name:c.name,cat:c.cat}}); });
+  LOCAL_RE.lastIndex = 0; { let m; while((m = LOCAL_RE.exec(text))) ranges.push({s:m.index,e:m.index+m[0].length,cls:'ch',ref:{name:'Local channels',cat:'local',local:true}}); }
+  CHAN_N_RE.lastIndex = 0; { let m; while((m = CHAN_N_RE.exec(text))){ const n = /^\d/.test(m[1]) ? m[1] : CHAN_NUM[m[1].toLowerCase()]; ranges.push({s:m.index,e:m.index+m[0].length,cls:'ch',ref:{name:'Channel ' + n,cat:'other'}}); } }
+  CALLSIGN_RE.lastIndex = 0; { let m; while((m = CALLSIGN_RE.exec(text))) if (!NOT_CALLSIGN.has(m[1])) ranges.push({s:m.index,e:m.index+m[0].length,cls:'ch',ref:{name:m[0].replace(/[- ]/g,'-').toUpperCase(),cat:'local'}}); }
+  // a match inside a longer match of the same kind ("Fox" inside "Fox News") is dropped
+  return ranges.filter(r => !ranges.some(o => o !== r && o.cls === r.cls && o.s <= r.s && o.e >= r.e && (o.e - o.s) > (r.e - r.s)));
 }
 
-function extractEntities(text, final){
+function extractEntities(text, final, who, namesOnly){
+  who = who || 'customer';
+  if (namesOnly){ let ch = false; if (final) findNames(text, who).forEach(n => { if (addName(n)) ch = true; }); if (ch) renderInfo(); return; }
   const found = allMatches(text);
   let changed = false;
   found.forEach(r => {
     if (r.cls==='co' && !S.companies.some(c => c.id===r.ref.id)){ S.companies.push({id:r.ref.id,name:r.ref.name,color:r.ref.color}); changed = true; }
     if (r.cls==='sv' && !S.services.has(r.ref.id)){ S.services.add(r.ref.id); changed = true; }
   });
-  if (final && !S.nameManual){
-    const n = findName(text);
-    if (n && (!S.name || !n.weak)){ if (S.name !== n.name){ S.name = n.name; changed = true; } }
-  }
-  if (final && !S.nameManual && !S.name && S.awaitName > Date.now() && !findName(text) && !allMatches(text).length){
+  found.forEach(r => {
+    if (r.cls !== 'ch') return;
+    if (r.ref.local){ if (!S.local){ S.local = true; changed = true; } return; }
+    if (r.ref.cat === 'local' && !S.local){ S.local = true; changed = true; }
+    if (!S.channels.some(c => c.name === r.ref.name)){ S.channels.push({ name:r.ref.name, cat:r.ref.cat }); changed = true; }
+  });
+  if (final) findNames(text, who).forEach(n => { if (addName(n)) changed = true; });
+  if (final && !S.nameManual && !S.name && S.awaitName > Date.now() && !findNames(text, 'customer').length && !found.length){
     const w = text.replace(/[.,!?]/g,'').trim().split(/\s+/).filter(x => !/^(it's|its|yes|yeah|sure|um|uh|okay|ok|hi|hello|hey|so|and|the|my|is|this)$/i.test(x));
     if (w.length>=1 && w.length<=3 && w.every(x => /^[A-Za-z][A-Za-z'-]+$/.test(x) && !STOP.has(x.toLowerCase()))){
-      S.name = cap(w.join(' ').toLowerCase()); S.awaitName = 0; changed = true;
+      S.name = cap(w.join(' ').toLowerCase()); S.nameWeak = false; S.awaitName = 0; changed = true;
     }
   }
   if (final){
@@ -195,6 +266,7 @@ const CARD_WORDS = /\b(card|credit|debit|visa|master ?card|amex|american express
 const NON_CARD   = /\b(phone|call ?back|zip|postal|account|address|street|social|ssn|apartment|apt|order)\b/i;
 const EXP_WORDS  = /\b(expir\w*|exp)\b/gi;
 const CVV_WORDS  = /\b(cvv|cvc|security code|verification (?:code|number))\b/gi;
+const CHAN_WORDS = /\bchannels?\b/gi;
 const PHONE_WORDS = /\b(phone(?: number)?|call me at|reach me at|call ?back number|cell(?: number)?|mobile number|contact number)\b/gi;
 const ZIP_WORDS  = /\b(zip(?: ?code)?|postal code)\b/gi;
 const CORRECTION = /\b(no wait|wait no|sorry|start over|start again|let me start|that'?s wrong|wrong number|scratch that|correction|hold on)\b/i;
@@ -211,6 +283,7 @@ function ownerRuns(text){
   CVV_WORDS.lastIndex = 0; while((m = CVV_WORDS.exec(text))) marks.push({i:m.index+m[0].length,t:'cvv'});
   PHONE_WORDS.lastIndex = 0; while((m = PHONE_WORDS.exec(text))) marks.push({i:m.index+m[0].length,t:'phone'});
   ZIP_WORDS.lastIndex = 0; while((m = ZIP_WORDS.exec(text))) marks.push({i:m.index+m[0].length,t:'zip'});
+  CHAN_WORDS.lastIndex = 0; while((m = CHAN_WORDS.exec(text))) marks.push({i:m.index+m[0].length,t:'chan'});
   marks.sort((a,b) => a.i-b.i);
   const runs = digitRuns(text);
   runs.forEach(r => { r.owner = null; marks.forEach(k => { if (k.i <= r.start) r.owner = k.t; }); });
@@ -249,6 +322,7 @@ function extractCard(text, final){
       if (r.digits.length>=3 && r.digits.length<=4){ c.cvv = r.digits; c.pending = null; renderCard(); }
       return;
     }
+    if (owner==='chan') return;                // "channel 11" is not part of a card number
     if (owner==='phone'){
       if (!final) return; const ph = fmtPhone(r.digits);
       if (ph && !S.phoneManual){ S.phone = ph; c.pending = null; renderInfo(); }
@@ -278,7 +352,7 @@ function extractCard(text, final){
   });
 
   // keyword with no digits after it yet → remember what the next digits are for
-  if (final && lastMark && !runs.some(r => r.start >= (lastMark.i))){ c.pending = lastMark.t; c.pendingUntil = now + 20000; }
+  if (final && lastMark && lastMark.t !== 'chan' && !runs.some(r => r.start >= (lastMark.i))){ c.pending = lastMark.t; c.pendingUntil = now + 20000; }
 
   if (final){
     if (tail !== c.digits){
@@ -298,9 +372,9 @@ function extractCard(text, final){
 }
 
 /* ───────────────────────── transcript ───────────────────────── */
-function lineHtml(text, hasCard){
+function lineHtml(text, hasCard, who){
   const ranges = allMatches(text);
-  const n = findName(text); if (n) ranges.push({s:n.start,e:n.end,cls:'nm'});
+  findNames(text, who || 'customer').forEach(n => ranges.push({s:n.start,e:n.end,cls:'nm'}));
   if (hasCard) ownerRuns(text).runs.forEach(r => { if (r.digits.length>=2) ranges.push({s:r.start,e:r.end,cls:'cd',digits:true}); });
   ranges.sort((a,b) => a.s-b.s || b.e-a.e);
   let out='', pos=0;
@@ -317,7 +391,7 @@ function lineHtml(text, hasCard){
 const EMPTY_HTML = $('empty').outerHTML;   // captured once — #empty is replaced as soon as the first line arrives
 function renderFeed(stick=true){
   const feed = $('feed');
-  const rows = S.lines.map((l,i) => `<div class="line ${l.who||'customer'}"><time>${hhmmss(l.t)}</time><p><button type="button" class="who ${l.who||'customer'}" data-flip="${i}" title="Wrong speaker? Click to switch">${l.who==='agent'?'Agent':'Customer'}</button>${lineHtml(l.text, l.card)}</p></div>`).join('');
+  const rows = S.lines.map((l,i) => `<div class="line ${l.who||'customer'}"><time>${hhmmss(l.t)}</time><p><button type="button" class="who ${l.who||'customer'}" data-flip="${i}" title="Wrong speaker? Click to switch">${l.who==='agent'?'Agent':'Customer'}</button>${lineHtml(l.text, l.card, l.who)}</p></div>`).join('');
   feed.innerHTML = rows || EMPTY_HTML;
   if (stick) feed.scrollTop = feed.scrollHeight;
 }
@@ -362,7 +436,7 @@ function armFromAgent(text){
   const c = S.card, now = Date.now();
   if (CARD_WORDS.test(text)) c.armedUntil = now + 60000;
   const { lastMark } = ownerRuns(text);
-  if (lastMark){ c.pending = lastMark.t; c.pendingUntil = now + 20000; }
+  if (lastMark && lastMark.t !== 'chan'){ c.pending = lastMark.t; c.pendingUntil = now + 20000; }
   if (NAME_ASK.test(text)) S.awaitName = now + 15000;
   renderCard();
 }
@@ -372,7 +446,7 @@ function onInterim(text, who){
   who = who || classify(text);
   showInterim(text, who);
   if (who === 'agent' && ignoreAgent()) return;
-  extractEntities(text, false);
+  extractEntities(text, false, who);
   extractCard(text, false);
 }
 /* speakers instead of headset: the mic's recogniser may already have captioned the customer's words as "Agent".
@@ -390,13 +464,13 @@ function reclaimFromAgent(text){
 }
 function onFinal(text, who){
   text = text.trim(); if (!text) return;
-  if (who === 'customer' && S.dual && reclaimFromAgent(text)){ extractEntities(text, true); extractCard(text, true); return; }
+  if (who === 'customer' && S.dual && reclaimFromAgent(text)){ extractEntities(text, true, 'customer'); extractCard(text, true); return; }
   if (isDuplicate(text)) return;
   who = who || classify(text);
   showFinal(text, who);
   addLine(text, who);
-  if (who === 'agent' && ignoreAgent()){ armFromAgent(text); return; }
-  extractEntities(text, true);
+  if (who === 'agent' && ignoreAgent()){ armFromAgent(text); extractEntities(text, true, 'agent', true); return; }
+  extractEntities(text, true, who);
   extractCard(text, true);
 }
 
@@ -410,6 +484,12 @@ function renderInfo(){
     if (document.activeElement !== el) el.value = S[k];
     tag.textContent = S[k] ? (S[k+'Manual'] ? 'edited' : 'auto') : ''; tag.className = 'tag ' + (S[k+'Manual'] ? 'manual' : 'auto');
   }
+  $('nameChips').innerHTML = S.names.map((n,i) =>
+    `<span class="chip on" style="--c:#34d399" data-promote="${i}" title="Click to make this the customer name"><i></i>${esc(n.name)}<small>${esc(n.role)}</small><button data-rmn="${i}" aria-label="Remove ${esc(n.name)}">✕</button></span>`).join('');
+  const cc = window.CHANNEL_CATS || {};
+  $('channelChips').innerHTML =
+    `<span class="chip ${S.local?'on':''}" style="--c:${cc.local.color}" data-local="1" role="button" tabindex="0"><i></i>Local channels</span>` +
+    S.channels.map((c,i) => `<span class="chip on" style="--c:${(cc[c.cat]||cc.other).color}"><i></i>${esc(c.name)}<small>${(cc[c.cat]||cc.other).label}</small><button data-rmc="${i}" aria-label="Remove ${esc(c.name)}">✕</button></span>`).join('');
   renderChecklist(); persist();
 
   $('companyChips').innerHTML = S.companies.map((c,i) =>
@@ -604,6 +684,36 @@ $('nameInput').addEventListener('input', e => {
   $('nameTag').textContent = S.name ? 'edited' : ''; $('nameTag').className = 'tag manual'; dirty = true;
 });
 $('nameInput').addEventListener('blur', renderInfo);
+$('nameChips').addEventListener('click', e => {
+  const rm = e.target.closest('[data-rmn]');
+  if (rm){ S.names.splice(+rm.dataset.rmn, 1); renderInfo(); return; }
+  const c = e.target.closest('[data-promote]'); if (!c) return;
+  const i = +c.dataset.promote, n = S.names[i]; if (!n) return;
+  const old = S.name; S.name = n.name; S.nameWeak = false; S.nameManual = true; S.names.splice(i, 1);
+  if (old) S.names.push({ name: old, role: 'Also on call' });
+  renderInfo(); toast(n.name + ' is now the customer name');
+});
+$('nameAdd').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return; e.preventDefault();
+  const v = e.target.value.trim(); if (!v) return;
+  if (!S.names.some(n => sameName(n.name, v))) S.names.push({ name: cap(v.toLowerCase()), role: 'Added' });
+  e.target.value = ''; renderInfo();
+});
+$('channelChips').addEventListener('click', e => {
+  const rm = e.target.closest('[data-rmc]');
+  if (rm){ S.channels.splice(+rm.dataset.rmc, 1); renderInfo(); return; }
+  if (e.target.closest('[data-local]')){ S.local = !S.local; renderInfo(); }
+});
+$('channelChips').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-local]')){ e.preventDefault(); S.local = !S.local; renderInfo(); } });
+$('channelInput').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return; e.preventDefault();
+  const v = e.target.value.trim(); if (!v) return;
+  const known = CHANNELS.find(c => c.name.toLowerCase() === v.toLowerCase());
+  const entry = known ? { name:known.name, cat:known.cat } : (/^[WK][A-Za-z]{2,3}(-?(TV|DT))?$/i.test(v) ? { name:v.toUpperCase(), cat:'local' } : { name:v, cat:'other' });
+  if (entry.cat === 'local') S.local = true;
+  if (!S.channels.some(c => c.name.toLowerCase() === entry.name.toLowerCase())) S.channels.push(entry);
+  e.target.value = ''; renderInfo();
+});
 $('companyChips').addEventListener('click', e => {
   const b = e.target.closest('[data-rm]'); if (!b) return;
   S.companies.splice(+b.dataset.rm, 1); renderInfo();
@@ -862,6 +972,7 @@ $('demoBtn').onclick = runDemo;
 /* ───────────────────────── misc buttons ───────────────────────── */
 function wipeAll(){
   S.lines = []; S.name=''; S.nameManual=false; S.companies=[]; S.services=new Set();
+  S.names=[]; S.first=S.last=''; S.nameWeak=false; S.channels=[]; S.local=false;
   S.phone=''; S.zip=''; S.phoneManual=S.zipManual=false; S.awaitName=0; S.callStart=0; recent.length=0;
   wipe(); renderInfo(); renderFeed(); setCaption('','');
 }
@@ -872,6 +983,8 @@ $('dlBtn').onclick = () => {
   const txt = S.lines.map(l => `[${hhmmss(l.t)}] ${l.who==='agent'?'AGENT':'CUSTOMER'}: ` + (l.card ? maskedText(l.text) : l.text)).join('\n');
   download('transcript.txt', new Blob([txt], {type:'text/plain'}));   // card digits are always masked in exports
 };
+
+$('chanList').innerHTML = CHANNELS.map(c => `<option value="${esc(c.name)}">`).join('');
 
 /* ───────────────────────── toast · timer · checklist ───────────────────────── */
 let toastT = 0;
@@ -884,7 +997,7 @@ setInterval(() => {
 
 function renderChecklist(){
   const c = S.card, done = c.digits.length >= expectedLen(c.digits);
-  const items = [['Name', !!S.name], ['Provider', S.companies.length > 0], ['Service', S.services.size > 0], ['Phone', !!S.phone],
+  const items = [['Name', !!S.name], ['Provider', S.companies.length > 0], ['Service', S.services.size > 0], ['Channels', S.local || S.channels.length > 0], ['Phone', !!S.phone],
                  ['Card', done], ['Secured', c.secured && done]];
   $('checklist').innerHTML = items.map(([l,ok]) => `<span class="ck ${ok?'done':''}">${l}</span>`).join('');
 }
@@ -893,7 +1006,7 @@ $('feed').addEventListener('click', e => {
   const b = e.target.closest('[data-flip]'); if (!b) return;
   const l = S.lines[+b.dataset.flip]; if (!l) return;
   l.who = l.who === 'agent' ? 'customer' : 'agent';
-  if (l.who === 'customer' && ignoreAgent()){ extractEntities(l.text, true); extractCard(l.text, true); }   // it was the customer after all — capture it now
+  if (l.who === 'customer' && ignoreAgent()){ extractEntities(l.text, true, 'customer'); extractCard(l.text, true); }   // it was the customer after all — capture it now
   renderFeed(false); persist(); toast('Marked as ' + l.who);
 });
 
@@ -915,6 +1028,8 @@ function summaryData(){
   const c = S.card, bk = brandOf(c.digits), full = c.digits.length >= expectedLen(c.digits);
   return {
     customer: S.name || null,
+    otherNames: S.names.map(n => `${n.name} (${n.role})`),
+    channels: { local: S.local, requested: S.channels.map(c => c.name) },
     providers: S.companies.map(x => x.name),
     services: SERVICES.filter(s => S.services.has(s.id)).map(s => s.label),
     phone: S.phone || null, zip: S.zip || null,
@@ -928,8 +1043,10 @@ function summaryText(){
   const d = summaryData(), m = Math.floor(d.durationSeconds/60);
   return [
     `Customer : ${d.customer || '—'}`,
+    `Names    : ${d.otherNames.join(', ') || '—'}`,
     `Provider : ${d.providers.join(', ') || '—'}`,
     `Services : ${d.services.join(', ') || '—'}`,
+    `Channels : ${[d.channels.local ? 'Local channels' : '', ...d.channels.requested].filter(Boolean).join(', ') || '—'}`,
     `Phone    : ${d.phone || '—'}    ZIP: ${d.zip || '—'}`,
     `Card     : ${d.card ? `${d.card.network} •••• ${d.card.last4}  ${d.card.complete ? (d.card.luhnValid ? '(valid)' : '(check digits)') : '(incomplete)'}  expiry ${d.card.expiryCaptured?'✓':'✗'}  cvv ${d.card.cvvCaptured?'✓':'✗'}` : '—'}`,
     `Duration : ${m}m ${d.durationSeconds % 60}s`,
@@ -960,6 +1077,7 @@ function persist(){
     localStorage.setItem(SESSION_KEY, JSON.stringify({
       name:S.name, nameManual:S.nameManual, phone:S.phone, zip:S.zip, phoneManual:S.phoneManual, zipManual:S.zipManual,
       companies:S.companies, services:[...S.services], callStart:S.callStart, speaker:S.speaker,
+      names:S.names, channels:S.channels, local:S.local,
       lines:S.lines.slice(-300).map(l => ({ t:+l.t, who:l.who, text: l.card ? maskedText(l.text) : l.text })),
     })); } catch(_){} }, 400);
 }
@@ -967,7 +1085,8 @@ function restore(){
   try {
     const j = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); if (!j) return;
     Object.assign(S, { name:j.name||'', nameManual:!!j.nameManual, phone:j.phone||'', zip:j.zip||'', phoneManual:!!j.phoneManual, zipManual:!!j.zipManual,
-      companies:j.companies||[], services:new Set(j.services||[]), callStart:j.callStart||0 });
+      companies:j.companies||[], services:new Set(j.services||[]), callStart:j.callStart||0,
+      names:j.names||[], channels:j.channels||[], local:!!j.local });
     S.lines = (j.lines||[]).map(l => ({ t:new Date(l.t), who:l.who, text:l.text, card:false }));
     setSpeaker(j.speaker || 'auto');
     if (S.lines.length || S.name) toast('Restored your previous session (card data is never saved)');

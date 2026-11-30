@@ -95,6 +95,12 @@
         <input id="nameInput" type="text" placeholder="Waiting for “my name is …”" autocomplete="off">
       </label>
 
+      <div class="field">
+        <span class="label">Other names <em class="hint">spouse · account holder · agent…</em></span>
+        <div class="chips" id="nameChips"></div>
+        <input id="nameAdd" type="text" placeholder="Add a name, press Enter" autocomplete="off">
+      </div>
+
       <div class="row2">
         <label class="field"><span class="label">Phone <em class="tag" id="phoneTag"></em></span>
           <input id="phoneInput" type="text" inputmode="tel" placeholder="(555) 123-4567" autocomplete="off"></label>
@@ -111,6 +117,13 @@
       <div class="field">
         <span class="label">Services</span>
         <div class="chips services" id="serviceChips"></div>
+      </div>
+
+      <div class="field">
+        <span class="label">Channels <em class="hint">incl. local stations</em></span>
+        <div class="chips channels" id="channelChips"></div>
+        <input id="channelInput" type="text" list="chanList" placeholder="Add a channel or local station (e.g. ESPN, WABC)" autocomplete="off">
+        <datalist id="chanList"></datalist>
       </div>
     </section>
 

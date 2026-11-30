@@ -107,3 +107,50 @@ window.PROVIDER_CATS = [
   ['fwa','Fixed wireless'], ['live','Live TV'], ['stream','Streaming'], ['mobile','Mobile'],
   ['voip','Home phone'], ['security','Security'],
 ];
+
+/* TV channels the customer may ask about.  cat: local | sports | news | ent | kids | premium | spanish
+   Broadcast networks are carried as LOCAL stations (ABC/NBC/CBS/FOX/PBS/CW …).
+   cs: ambiguous everyday word → only matched when capitalised. */
+window.CHANNEL_CATS = {
+  local:{ label:'Local', color:'#34d399' }, sports:{ label:'Sports', color:'#fb923c' }, news:{ label:'News', color:'#f87171' },
+  ent:{ label:'Entertainment', color:'#a78bfa' }, kids:{ label:'Kids', color:'#f472b6' }, premium:{ label:'Premium', color:'#facc15' },
+  spanish:{ label:'Spanish', color:'#22d3ee' }, other:{ label:'Other', color:'#94a3b8' },
+};
+window.CHANNELS = [
+  /* local / broadcast */
+  { name:'ABC', cat:'local', aka:['abc local','a b c'] }, { name:'NBC', cat:'local', aka:['n b c'] }, { name:'CBS', cat:'local', aka:['c b s'] },
+  { name:'FOX', cat:'local', aka:['fox broadcast','fox local'], cs:true }, { name:'PBS', cat:'local', aka:['p b s'] }, { name:'The CW', cat:'local', aka:['cw','c w'] },
+  { name:'Univision', cat:'spanish', aka:[] }, { name:'Telemundo', cat:'spanish', aka:[] }, { name:'Galavisión', cat:'spanish', aka:['galavision'] },
+  { name:'ION', cat:'local', aka:['ion television','ion tv'] }, { name:'MeTV', cat:'local', aka:['me tv'] }, { name:'MyNetworkTV', cat:'local', aka:['my network tv'] },
+  /* sports */
+  { name:'ESPN', cat:'sports', aka:['e s p n','espn2','espn 2','espnu','espn news','espn plus','espn+','sec network','acc network'] },
+  { name:'ESPN Deportes', cat:'spanish', aka:['espn deportes'] },
+  { name:'Fox Sports 1', cat:'sports', aka:['fs1','fs 1','fox sports','fs2','fox sports 2'] },
+  { name:'NFL Network', cat:'sports', aka:['nfl network','nfl redzone','red zone','redzone','nfl sunday ticket','sunday ticket'] },
+  { name:'NBA TV', cat:'sports', aka:['nba tv','nba league pass'] }, { name:'MLB Network', cat:'sports', aka:['mlb network','mlb tv','mlb extra innings','extra innings'] },
+  { name:'NHL Network', cat:'sports', aka:['nhl network','nhl center ice'] }, { name:'Golf Channel', cat:'sports', aka:['the golf channel'] },
+  { name:'Tennis Channel', cat:'sports', aka:[] }, { name:'Big Ten Network', cat:'sports', aka:['big 10 network','btn'] },
+  { name:'CBS Sports Network', cat:'sports', aka:['cbs sports'] }, { name:'Bally Sports', cat:'sports', aka:['bally','fanduel sports network','regional sports','rsn','yes network','msg network','nesn','root sports'] },
+  { name:'TNT', cat:'sports', aka:['t n t'] }, { name:'TBS', cat:'ent', aka:['t b s'] },
+  /* news */
+  { name:'CNN', cat:'news', aka:['c n n','hln'] }, { name:'Fox News', cat:'news', aka:['fox news channel'] }, { name:'MSNBC', cat:'news', aka:['msnbc','ms nbc','msnow'] },
+  { name:'CNBC', cat:'news', aka:['c n b c'] }, { name:'Newsmax', cat:'news', aka:['news max'] }, { name:'NewsNation', cat:'news', aka:['news nation'] },
+  { name:'C-SPAN', cat:'news', aka:['c span','cspan'] }, { name:'Weather Channel', cat:'news', aka:['the weather channel'] }, { name:'Bloomberg', cat:'news', aka:['bloomberg tv'], cs:true },
+  { name:'Fox Business', cat:'news', aka:[] }, { name:'BBC America', cat:'news', aka:[] }, { name:'OAN', cat:'news', aka:['one america news'] },
+  /* entertainment */
+  { name:'USA Network', cat:'ent', aka:[] }, { name:'AMC', cat:'ent', aka:['a m c'] }, { name:'FX', cat:'ent', aka:['f x','fxx'] }, { name:'Bravo', cat:'ent', aka:[], cs:true },
+  { name:'E!', cat:'ent', aka:['e entertainment'], cs:true }, { name:'Comedy Central', cat:'ent', aka:[] }, { name:'Paramount Network', cat:'ent', aka:[] },
+  { name:'Syfy', cat:'ent', aka:['sci fi channel','scifi channel'] }, { name:'TLC', cat:'ent', aka:['t l c'] }, { name:'Discovery', cat:'ent', aka:['discovery channel'], cs:true },
+  { name:'Animal Planet', cat:'ent', aka:[] }, { name:'HGTV', cat:'ent', aka:['h g t v'] }, { name:'Food Network', cat:'ent', aka:[] }, { name:'Travel Channel', cat:'ent', aka:[] },
+  { name:'History', cat:'ent', aka:['history channel','the history channel'], cs:true }, { name:'A&E', cat:'ent', aka:['a and e','a & e'] }, { name:'Lifetime', cat:'ent', aka:['lifetime movies'], cs:true },
+  { name:'Hallmark', cat:'ent', aka:['hallmark channel','hallmark movies'], cs:true }, { name:'Oxygen', cat:'ent', aka:[], cs:true }, { name:'Freeform', cat:'ent', aka:[] },
+  { name:'BET', cat:'ent', aka:['b e t'], cs:true }, { name:'MTV', cat:'ent', aka:['m t v'] }, { name:'VH1', cat:'ent', aka:['vh 1'] }, { name:'TCM', cat:'ent', aka:['turner classic movies'] },
+  { name:'Investigation Discovery', cat:'ent', aka:['id channel'] }, { name:'OWN', cat:'ent', aka:['oprah winfrey network'], cs:true }, { name:'Great American Family', cat:'ent', aka:[] },
+  { name:'Court TV', cat:'ent', aka:[] }, { name:'Outdoor Channel', cat:'ent', aka:[] }, { name:'Smithsonian Channel', cat:'ent', aka:[] }, { name:'National Geographic', cat:'ent', aka:['nat geo'] },
+  /* kids */
+  { name:'Nickelodeon', cat:'kids', aka:['nick','nick jr','nick junior'], cs:true }, { name:'Cartoon Network', cat:'kids', aka:[] }, { name:'Disney Channel', cat:'kids', aka:['disney junior','disney xd'] },
+  { name:'PBS Kids', cat:'kids', aka:[] }, { name:'Boomerang', cat:'kids', aka:[], cs:true }, { name:'Universal Kids', cat:'kids', aka:[] },
+  /* premium */
+  { name:'HBO', cat:'premium', aka:['h b o','hbo max channel'] }, { name:'Showtime', cat:'premium', aka:[] }, { name:'Starz', cat:'premium', aka:[] },
+  { name:'Cinemax', cat:'premium', aka:[] }, { name:'MGM+', cat:'premium', aka:['mgm plus','epix'] },
+];

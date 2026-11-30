@@ -213,3 +213,7 @@ button.who.agent{background:rgba(148,163,184,.18);color:#a8b2d1}button.who.custo
 .sourcebar .btn{padding:7px 12px;font-size:12.5px}.sourcebar .btn.on{border-color:var(--ok);color:var(--ok)}
 #meter2{border-radius:8px;background:rgba(255,255,255,.04);border:1px solid var(--panel-b)}
 body.dual .seg{opacity:.35;pointer-events:none}
+
+.chip small{font-size:10.5px;opacity:.7;font-weight:600;letter-spacing:.03em}
+mark.ch{background:rgba(250,204,21,.14);box-shadow:inset 0 0 0 1px rgba(250,204,21,.45)}
+.chips.channels .chip{padding:6px 11px;font-size:13px}
